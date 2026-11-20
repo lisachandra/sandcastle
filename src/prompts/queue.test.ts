@@ -138,23 +138,28 @@ describe("queue prompt rules", () => {
 		});
 	});
 
-	test("registration is the running batch's to take: almost never another batch, never the human array", () => {
+	test("registration is the running batch's to take: almost never another batch, and human work stays on GitHub", () => {
 		withQueueEnabled(true, () => {
 			const rules = queueRulesForPrompt({ batch: "audio-seam-work" });
 
-			assert.match(rules, /Never the `human` array/u);
+			assert.match(rules, /ever becomes\s+a manifest entry/u);
 			assert.match(rules, /Almost never another batch/u);
 			assert.match(rules, /seam-owning case/u);
 		});
 	});
 
-	test("a crucial follow-up carrying a human question halts, or registers ready-for-human into the batch", () => {
+	test("a crucial follow-up carrying a human question registers ready-for-human into the batch tail and halts it", () => {
 		withQueueEnabled(true, () => {
 			const rules = queueRulesForPrompt({ batch: "audio-seam-work" });
 
-			assert.match(rules, /crucial to the\s+batch landing correctly/u);
-			assert.match(rules, /either halt the run/u);
-			assert.match(rules, /blocked by mechanism rather than hope/u);
+			// Human-only work is filed and left alone; only a question that blocks this batch joins it.
+			assert.match(
+				rules,
+				/work only a human can do[\s\S]*ready-for-human` and left unplaced/u,
+			);
+			assert.match(rules, /crucial to this batch landing correctly/u);
+			assert.match(rules, /registered into this batch's tail/u);
+			assert.match(rules, /blocked by mechanism rather\s+than hope/u);
 		});
 	});
 

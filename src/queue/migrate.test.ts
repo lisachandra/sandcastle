@@ -44,7 +44,7 @@ describe("queue migration assigns", () => {
 });
 
 describe("queue migration", () => {
-	test("renames a batch to its integration, remaps its gate, and stamps version 2", () => {
+	test("renames a batch to its integration, remaps its gate, and stamps the current version", () => {
 		const report = migrateQueueManifest(
 			v1([
 				{ issues: ["1"], mergeName: "audio-seam-work", name: "A1" },
@@ -61,7 +61,7 @@ describe("queue migration", () => {
 			{ from: "A1", to: "audio-seam-work" },
 			{ from: "V", to: "vfx-surface-work" },
 		]);
-		assert.equal(report.manifest.version, 2);
+		assert.equal(report.manifest.version, 3);
 		assert.deepEqual(
 			report.manifest.sequences.map((sequence) => sequence.name),
 			["audio-seam-work", "vfx-surface-work"],
@@ -70,17 +70,32 @@ describe("queue migration", () => {
 		assert.deepEqual(report.unmapped, []);
 	});
 
-	test("remaps a joins value and a gate that named a v1 short code", () => {
+	test("reports the parked entries it cannot carry instead of translating them", () => {
+		/*
+		 * v1 parked issues in `gated[]`/`human[]`; v3 has no bucket, because the blocker edge and the
+		 * `ready-for-human` label already live on GitHub. Dropping them silently would lose the only
+		 * record of why they were parked, so the number and the old reason are reported.
+		 */
+		const report = migrateQueueManifest(
+			v1([{ issues: ["1"], mergeName: "ui-wiring-work", name: "U2" }]),
+		);
+
+		assert.deepEqual(report.parked, [
+			{ bucket: "gated", issue: "9", reason: "needs the surface seam" },
+			{ bucket: "human", issue: "40", reason: "human decision session" },
+		]);
+		assert.deepEqual(report.manifest.sequences, [{ issues: ["1"], name: "ui-wiring-work" }]);
+	});
+
+	test("remaps a gate that named a v1 short code", () => {
 		const report = migrateQueueManifest(
 			v1([
 				{ issues: ["1"], mergeName: "ui-wiring-work", name: "U2" },
 				{ afterMerge: "U2", issues: ["2"], name: "U3" },
-				{ issues: ["5"], mergeName: "vfx-surface-work", name: "V" },
 			]),
 			{ U3: "pause-hub-work" },
 		);
 
-		assert.deepEqual(report.joins, [{ from: "V", issue: "9", to: "vfx-surface-work" }]);
 		assert.deepEqual(report.gates, [
 			{ batch: "pause-hub-work", from: "U2", to: "ui-wiring-work" },
 		]);
@@ -136,7 +151,7 @@ describe("queue migration", () => {
 		);
 	});
 
-	test("renders the renames, folds, remaps, and blockers it found", () => {
+	test("renders the renames, folds, remaps, and parked entries it found", () => {
 		const report = migrateQueueManifest(
 			v1([
 				{ issues: ["1"], mergeName: "audio-seam-work", name: "A1" },
@@ -151,6 +166,10 @@ describe("queue migration", () => {
 		assert.match(lines, /dropped note: A2 joins A1/u);
 		assert.match(lines, /Unmapped batches \(need --assign/u);
 		assert.match(lines, /PRES/u);
+		assert.match(lines, /Parked entries dropped/u);
+		assert.match(lines, /#9 \(was gated: needs the surface seam\)/u);
+		assert.match(lines, /#40 \(was human: human decision session\)/u);
+		assert.match(lines, /queue add --sequence/u);
 	});
 });
 

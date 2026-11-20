@@ -47,15 +47,16 @@ const registrationRules = [
 	"   member's branch is behind the insertion and `queue land` would refuse the moved tail — and",
 	'   names the fix. Add an `R<n>` rule (`pnpm sandcastle queue rule --name R<n> --issues <a,b> --reason "..."`)',
 	"   for a new same-file collision.",
-	"   These are the only queue writes a review makes. Never the `human` array (grilling",
-	"   registrations only). Almost never another batch: cross-batch registration is step 1's",
-	"   seam-owning case, and only when that batch is not composed — prefer noting the overlap on",
-	"   the existing member. One `ready-for-human` exception: when the follow-up is crucial to the",
-	"   batch landing correctly AND carries a question only a human can answer, either halt the run",
-	"   and surface the question with the issue reference, or register the `ready-for-human` issue",
-	"   into the batch — a member without `ready-for-agent` reads GATED, so the batch stops there,",
-	"   blocked by mechanism rather than hope. Halt only when continuing would waste the batch or",
-	"   land wrong behavior; one halt per batch.",
+	"   These are the only queue writes a review makes. Almost never another batch: cross-batch",
+	"   registration is step 1's seam-owning case, and only when that batch is not composed — prefer",
+	"   noting the overlap on the existing member. Human work has two tiers, and neither ever becomes",
+	"   a manifest entry: work only a human can do (a credential, a Studio run, a live-testing gate)",
+	"   is filed `ready-for-human` and left unplaced — it is never drift and never a batch member —",
+	"   while a finding that is crucial to this batch landing correctly AND carries a question only a",
+	"   human can answer is filed `ready-for-human` and registered into this batch's tail: a member",
+	"   without `ready-for-agent` reads GATED, so the batch stops there, blocked by mechanism rather",
+	"   than hope. The same halt is available for a question that must be answered before continuing;",
+	"   halt only when continuing would waste the batch or land wrong behavior, one halt per batch.",
 	"5. Run `pnpm sandcastle queue check`. Every drift it reports is either fixed by your",
 	"   registration or is the unplaced backlog you deliberately left for the human's queue-shaping",
 	"   pass — say which in the comment. If the manifest is git-tracked and the repository sets",
@@ -87,7 +88,7 @@ export interface QueueRulesContext {
 
 /**
  * The batch paragraph: only a caller that knows the batch can name it, and naming it is what turns
- * "park the follow-up behind a gate" into "continue the work".
+ * "leave the follow-up for later" into "continue the work".
  */
 function batchRules(context: QueueRulesContext): string {
 	if (context.batch !== undefined && context.batch !== "") {

@@ -12,11 +12,12 @@ function issue(number: string, overrides: Partial<LiveIssue> = {}): LiveIssue {
 	return {
 		found: true,
 		number,
-		openBlockers: overrides.openBlockers ?? [],
-		ready: overrides.ready ?? true,
-		state: overrides.state ?? "OPEN",
-		title: overrides.title ?? `Issue ${number}`,
-		wayfinder: overrides.wayfinder ?? false,
+		openBlockers: [],
+		ready: true,
+		state: "OPEN",
+		title: `Issue ${number}`,
+		wayfinder: false,
+		...overrides,
 	};
 }
 
@@ -64,11 +65,9 @@ describe("queue bootstrap proposal", () => {
 			{ issues: ["3", "9"], name: "core-work", notes: "bootstrap proposal" },
 			{ issues: ["12"], name: "sandcastle-work", notes: "bootstrap proposal" },
 		]);
-		assert.deepEqual(proposal.gated, []);
-		assert.deepEqual(proposal.human, []);
 	});
 
-	test("gates blocked issues, hands wayfinder tickets to a human, and skips placed ones", () => {
+	test("skips placed, wayfinder, and blocked issues", () => {
 		const proposal = proposeBootstrap({
 			live: live(
 				[issue("1", { openBlockers: ["8"] }), issue("2", { wayfinder: true }), issue("3")],
@@ -81,32 +80,31 @@ describe("queue bootstrap proposal", () => {
 			manifest: manifest({ sequences: [{ issues: ["3"], name: "core" }] }),
 		});
 
-		assert.deepEqual(proposal.gated, [{ issue: "1", reason: "blocked by open #8" }]);
-		assert.deepEqual(proposal.human, [
-			{ issue: "2", reason: "wayfinder ticket — human decision session" },
-		]);
+		/*
+		 * A blocked issue is quiet here because its edge is the gate: `queue check` excludes it from
+		 * unplaced drift for the same reason, so leaving it out keeps the two views agreeing.
+		 */
 		assert.deepEqual(proposal.sequences, []);
 	});
 
-	test("applyBootstrap merges the proposal without disturbing existing entries", () => {
-		const start = manifest({
-			gated: [{ issue: "7", reason: "waiting" }],
-			sequences: [{ issues: ["1"], name: "core" }],
+	test("a scope that already has a batch is not merged into", () => {
+		const proposal = proposeBootstrap({
+			live: live([issue("4")], [{ number: "4", title: "feat(core): four" }]),
+			manifest: manifest({ sequences: [{ issues: ["1"], name: "core-work" }] }),
 		});
+
+		assert.deepEqual(proposal.sequences, []);
+	});
+
+	test("applyBootstrap appends the proposed sequences without disturbing existing ones", () => {
+		const start = manifest({ sequences: [{ issues: ["1"], name: "core" }] });
 		const next = applyBootstrap(start, {
-			gated: [{ issue: "2", reason: "blocked" }],
-			human: [],
-			promotions: [],
 			sequences: [{ issues: ["5"], name: "sandcastle-work" }],
 		});
 
 		assert.deepEqual(next.sequences, [
 			{ issues: ["1"], name: "core" },
 			{ issues: ["5"], name: "sandcastle-work" },
-		]);
-		assert.deepEqual(next.gated, [
-			{ issue: "7", reason: "waiting" },
-			{ issue: "2", reason: "blocked" },
 		]);
 		assert.equal(next.updatedAt, start.updatedAt);
 	});

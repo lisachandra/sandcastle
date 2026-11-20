@@ -22,11 +22,12 @@ function issue(number: string, overrides: Partial<LiveIssue> = {}): LiveIssue {
 	return {
 		found: true,
 		number,
-		openBlockers: overrides.openBlockers ?? [],
-		ready: overrides.ready ?? true,
-		state: overrides.state ?? "OPEN",
-		title: overrides.title ?? `Issue ${number}`,
-		wayfinder: overrides.wayfinder ?? false,
+		openBlockers: [],
+		ready: true,
+		state: "OPEN",
+		title: `Issue ${number}`,
+		wayfinder: false,
+		...overrides,
 	};
 }
 
@@ -72,10 +73,6 @@ function stateFor(overrides: Partial<QueueManifest>): LiveQueueState {
 		for (const number of sequence.issues) {
 			numbers.add(number);
 		}
-	}
-
-	for (const entry of overrides.gated ?? []) {
-		numbers.add(entry.issue);
 	}
 
 	return live(...[...numbers].map((number) => issue(number)));
@@ -327,15 +324,17 @@ describe("queue graph renderings", () => {
 		assert.ok(page.includes("`sandcastle queue graph`"), page);
 	});
 
-	test("the Markdown page lists the gated and human buckets verbatim", () => {
-		const graph = graphFor(
-			{ gated: [{ issue: "7", joins: "P", reason: "needs progression first" }] },
-			live(issue("7", { ready: false })),
-		);
+	test("the Markdown page has no parked-bucket section", () => {
+		/*
+		 * The page used to list parked issues under "Gated" and "Human" headings. Those came from the
+		 * manifest's buckets; with the buckets gone the page describes run order only, and a parked issue
+		 * is simply one GitHub reports as blocked or labelled `ready-for-human`.
+		 */
+		const graph = graphFor({ sequences: [{ issues: ["7"], name: "P" }] }, live(issue("7")));
 
 		const page = renderQueueMarkdown(graph);
-		assert.ok(page.includes("**Gated** (joins a batch once the condition clears)"), page);
-		assert.ok(page.includes("- #7 → P — needs progression first"), page);
+		assert.ok(!page.includes("**Gated**"), page);
+		assert.ok(!page.includes("**Human**"), page);
 	});
 
 	test("the terminal preview numbers the run order and keeps the other edges apart", () => {

@@ -15,9 +15,8 @@
 import type { CliOptions } from "../cli.js";
 import { currentSandcastleIssue } from "../git.js";
 import { isIssueComplete, readState } from "../state.js";
-import { batchNameForScope, promotableGates, scopeOf } from "./bootstrap.js";
 import type { QueueContext } from "./context.js";
-import type { LiveIssue, LiveQueueState } from "./live.js";
+import type { LiveQueueState } from "./live.js";
 import {
 	describePlacement,
 	locateIssue,
@@ -35,8 +34,6 @@ import {
 	deleteSequence,
 	matchingRules,
 	midChainInsertionConflict,
-	placeIssue,
-	promoteIssue,
 	redefinitionDispatchConflict,
 	removeIssue,
 } from "./mutations.js";
@@ -49,9 +46,14 @@ function requireIssueNumber(options: CliOptions, subcommand: string): string {
 	return options.issueNumber;
 }
 
-/** Places an issue into a batch, a gate, or the human bucket, reporting the move. */
+/** Appends or inserts an issue into a batch, reporting where it came from. */
 export function runQueueAdd(options: CliOptions, context: QueueContext): void {
 	const issue = requireIssueNumber(options, "add");
+	const sequence = options.queueSequence;
+	if (sequence === undefined || sequence === "") {
+		throw new Error("queue add requires --sequence <batch>");
+	}
+
 	/*
 	 * An agent registering a follow-up from inside a member worktree may anchor it only after its
 	 * own issue: that is the one position the live dispatcher honors immediately (the member's
@@ -60,12 +62,7 @@ export function runQueueAdd(options: CliOptions, context: QueueContext): void {
 	 * or an integration worktree — has no member branch and keeps full freedom.
 	 */
 	const ownIssue = currentSandcastleIssue();
-	if (
-		options.queueSequence !== undefined &&
-		options.after !== undefined &&
-		ownIssue !== undefined &&
-		options.after !== ownIssue
-	) {
+	if (options.after !== undefined && ownIssue !== undefined && options.after !== ownIssue) {
 		throw new Error(
 			`--after ${options.after} is not your own issue (#${ownIssue}); an agent registering a ` +
 				"follow-up may anchor it only after the issue whose review is running. Omit --after to " +
@@ -75,26 +72,18 @@ export function runQueueAdd(options: CliOptions, context: QueueContext): void {
 
 	context.transact(options, (manifest) => {
 		const previous = locateIssue(manifest, issue);
-		const next =
-			options.queueSequence === undefined
-				? placeIssue(manifest, {
-						issue,
-						joins: options.joins,
-						reason: options.reason ?? "",
-						target: options.queueBucket === "gated" ? "gated" : "human",
-					})
-				: addToSequence(manifest, {
-						after: options.after,
-						issue,
-						sequence: options.queueSequence,
-					});
+		const next = addToSequence(manifest, {
+			after: options.after,
+			issue,
+			sequence,
+		});
 		/*
 		 * `--after` is a dependency statement, not a preference. The dispatcher re-reads the order
 		 * live, so an insertion ahead of members that have not finished is picked up in the same
 		 * run — but a completed member is reuse-chained on its pre-insertion branch, bypassing the
 		 * newcomer. Refuse here, inside the transaction, naming the fix.
 		 */
-		if (options.queueSequence !== undefined && options.after !== undefined) {
+		if (options.after !== undefined) {
 			const conflict = midChainInsertionConflict({
 				isReused: (member) => isIssueComplete(member),
 				issue,
@@ -105,7 +94,8 @@ export function runQueueAdd(options: CliOptions, context: QueueContext): void {
 			}
 		}
 
-		const where = describePlacement(locateIssue(next, issue) ?? { kind: "human" });
+		const placement = locateIssue(next, issue);
+		const where = placement === undefined ? "unplaced" : describePlacement(placement);
 		const moved =
 			previous === undefined ? "Placed" : `Moved (was ${describePlacement(previous)})`;
 		return {
@@ -240,21 +230,19 @@ function removeIfPlaced(manifest: QueueManifest, issue: string): QueueManifest {
 	}
 }
 
-/** Referenced CLOSED issues, excluding `human` entries — a finished decision session is a record. */
+/** Referenced CLOSED issues, which otherwise gate their batch forever. */
 function closedIssues(manifest: QueueManifest, live: LiveQueueState): Array<string> {
-	const human = new Set(manifest.human.map((entry) => entry.issue));
 	return [...referencedIssues(manifest)].filter(
-		(issue) => !human.has(issue) && live.issues.get(issue)?.state === "CLOSED",
+		(issue) => live.issues.get(issue)?.state === "CLOSED",
 	);
 }
 
 /**
  * - Drops references to CLOSED issues, which otherwise gate their batch forever.
  * - @param options - Parsed CLI options; `--closed` is required, `--dry-run` reports only.
- * - @remarks `human` entries are kept — a finished decision session is still a record — and
- *   referenced-but-missing issues are left as drift for a human to investigate. Live state is
- *   fetched before the lock so the critical section stays short; the closed set is recomputed from
- *   the manifest the transaction reads.
+ * - @remarks Referenced-but-missing issues are left as drift for a human to investigate. Live state
+ *   is fetched before the lock so the critical section stays short; the closed set is recomputed
+ *   from the manifest the transaction reads.
  */
 export function runQueuePrune(options: CliOptions, context: QueueContext): void {
 	const live = context.fetchLive(context.readManifest());
@@ -296,93 +284,8 @@ export function runQueuePrune(options: CliOptions, context: QueueContext): void 
 	});
 }
 
-/** Why a gated issue cannot be promoted yet, in the words of the view that would show it. */
-function describeGate(state: LiveIssue | undefined): string {
-	if (state === undefined || !state.found) {
-		return "not found on GitHub";
-	}
-
-	if (state.state === "CLOSED") {
-		return "closed";
-	}
-
-	if (!state.ready) {
-		return "missing ready-for-agent";
-	}
-
-	if (state.openBlockers.length > 0) {
-		const blockers = state.openBlockers.map((blocker) => `#${blocker}`).join(", ");
-		return `blocked by open ${blockers}`;
-	}
-
-	return "promotable";
-}
-
 /**
- * - Promotes gated issues whose conditions have resolved into their scope sequences.
- * - @param options - `--issue <n>` promotes one gate; `--apply` promotes every promotable gate.
- * - @throws {Error} When the named issue is not gated, or its condition is still open.
- * - @remarks Promotion is the CLI exit from a gate: without it the only way out was to remove the
- *   issue and re-add it into a sequence, which threw away the gate's recorded reason.
- */
-export function runQueuePromote(options: CliOptions, context: QueueContext): void {
-	const live = context.fetchLive(context.readManifest());
-
-	if (options.queueApply === true) {
-		context.transact(options, (manifest) => {
-			const promotions = promotableGates({ live, manifest });
-			if (promotions.length === 0) {
-				return {
-					message: "  ✓ Nothing to promote: no gate is promotable.",
-					next: manifest,
-					summary: "promote gates",
-				};
-			}
-
-			let next = manifest;
-			for (const promotion of promotions) {
-				next = promoteIssue(next, promotion);
-			}
-
-			const described = promotions
-				.map((promotion) => `#${promotion.issue} → ${promotion.sequence}`)
-				.join(", ");
-			return {
-				message: `  ✓ Promoted ${promotions.length} gate(s): ${described}`,
-				next,
-				summary: `promote ${promotions.length} gate(s)`,
-			};
-		});
-		return;
-	}
-
-	const issue = requireIssueNumber(options, "promote");
-	context.transact(options, (manifest) => {
-		const entry = manifest.gated.find((candidate) => candidate.issue === issue);
-		if (entry === undefined) {
-			throw new Error(`Issue #${issue} is not gated; nothing to promote.`);
-		}
-
-		const state = live.issues.get(issue);
-		const reason = describeGate(state);
-		if (reason !== "promotable") {
-			throw new Error(
-				`Issue #${issue} is not promotable yet (${reason}); resolve the condition or re-gate it with \`pnpm sandcastle queue add --issue ${issue} --gated --reason "..."\`.`,
-			);
-		}
-
-		const sequence =
-			options.queueSequence ?? entry.joins ?? batchNameForScope(scopeOf(state?.title ?? ""));
-		return {
-			message: `  ✓ Promoted #${issue} → sequence "${sequence}" (was gated: ${entry.reason})`,
-			next: promoteIssue(manifest, { issue, sequence }),
-			summary: `promote #${issue}`,
-		};
-	});
-}
-
-/**
- * - Translates a v1 queue manifest into v2, or reports what the translation would do.
+ * - Translates a v1 queue manifest into the current version, or reports what it would do.
  * - @param options - Parsed CLI options; `--assign <old>=<new>` names batches v1 left unnamed, and
  *   `--apply` writes the result (default: print and exit).
  * - @param context - The injected collaborators.

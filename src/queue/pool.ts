@@ -572,7 +572,6 @@ export async function runParallelPool(
 			});
 			const view = computeQueueView(manifest, live, {
 				gates: unmetIntegrationGates({ names: sequenceGateNames(manifest) }),
-				strictGates: true,
 			});
 			view.drift.push(...inspectChainSequences(manifest));
 

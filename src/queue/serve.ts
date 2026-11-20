@@ -42,19 +42,18 @@ const contentTypes: Record<string, string> = {
 
 /**
  * - Builds the live queue view every queue command renders.
- * - @param strictGates - Count a gate that GitHub would satisfy as drift.
  * - @returns The manifest read live through `gh`, with the gate check folded in.
  * - @remarks The page asks for the same view `queue list` prints, so a batch cannot read READY in one
  *   rendering and GATED in the other.
  */
-export function liveQueueView(strictGates: boolean): QueueView {
+export function liveQueueView(): QueueView {
 	const manifest = readQueueManifest();
 	const live = fetchLiveQueueState({
 		numbers: referencedIssues(manifest),
 		readyLabel: config.labels.readyForAgent,
 	});
 	const gates = unmetIntegrationGates({ names: sequenceGateNames(manifest) });
-	return computeQueueView(manifest, live, { gates, strictGates });
+	return computeQueueView(manifest, live, { gates });
 }
 
 export interface QueueServeOptions {
@@ -67,7 +66,7 @@ export interface QueueServeOptions {
 	/** Directory holding the built page; defaults to `<package root>/dist/web`. */
 	staticDir?: string;
 	/** View builder seam; defaults to {@link liveQueueView}. */
-	view?: (strictGates: boolean) => QueueView;
+	view?: () => QueueView;
 }
 
 /** A running `queue serve`. */
@@ -271,26 +270,24 @@ export async function startQueueServer(options: QueueServeOptions = {}): Promise
 	const host = options.host ?? "127.0.0.1";
 	const staticDir = options.staticDir ?? defaultStaticDir();
 	const buildView = options.view ?? liveQueueView;
-	const cache = new Map<boolean, ViewCacheEntry>();
+	let cache: undefined | ViewCacheEntry;
 	/**
 	 * The port actually bound, which is not known until `listen` resolves: the tests pass `0`. The
 	 * gate compares an `Origin`/`Host` against it, so it is read at request time, never captured.
 	 */
 	let boundPort = options.port ?? defaultPort;
 
-	function viewFor(strictGates: boolean, refresh: boolean): ViewCacheEntry {
-		const cached = cache.get(strictGates);
-		if (!refresh && cached !== undefined && Date.now() - cached.at < viewCacheMs) {
-			return cached;
+	function viewFor(refresh: boolean): ViewCacheEntry {
+		if (!refresh && cache !== undefined && Date.now() - cache.at < viewCacheMs) {
+			return cache;
 		}
 
-		const entry: ViewCacheEntry = {
+		cache = {
 			at: Date.now(),
 			repository: options.repository ?? resolveRepositoryIdentifiers(),
-			view: buildView(strictGates),
+			view: buildView(),
 		};
-		cache.set(strictGates, entry);
-		return entry;
+		return cache;
 	}
 
 	const server = createServer((request, response) => {
@@ -312,7 +309,7 @@ export async function startQueueServer(options: QueueServeOptions = {}): Promise
 		const refresh = url.searchParams.get("refresh") === "1";
 
 		if (url.pathname === "/api/graph") {
-			const entry = viewFor(false, refresh);
+			const entry = viewFor(refresh);
 			sendJson(
 				response,
 				buildQueueGraph(entry.view, {
@@ -324,7 +321,7 @@ export async function startQueueServer(options: QueueServeOptions = {}): Promise
 		}
 
 		if (url.pathname === "/api/queue") {
-			sendJson(response, viewFor(url.searchParams.get("strict") === "1", refresh).view);
+			sendJson(response, viewFor(refresh).view);
 			return;
 		}
 

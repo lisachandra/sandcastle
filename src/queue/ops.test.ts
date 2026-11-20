@@ -7,9 +7,9 @@
  * pointed at a different manifest — which is what this suite used to do, and what the injected
  * context exists to stop.
  *
- * The refusals — gated, blocked, mid-chain — stay here because they are the mutation's own
- * guardrails: they run *inside* the transaction, against the manifest it just read, which is the
- * only place the check cannot race a concurrent writer.
+ * The refusals — mid-chain, dispatched — stay here because they are the mutation's own guardrails:
+ * they run *inside* the transaction, against the manifest it just read, which is the only place the
+ * check cannot race a concurrent writer.
  */
 
 import assert from "node:assert/strict";
@@ -24,7 +24,7 @@ import {
 	uniqueIssue,
 } from "../test-helpers.js";
 import { emptyQueueManifest, type QueueManifest } from "./manifest.js";
-import { runQueueAdd, runQueuePromote, runQueueRule, runQueueSequence } from "./ops.js";
+import { runQueueAdd, runQueueRule, runQueueSequence } from "./ops.js";
 import { fakeQueueContext, humanText, type QueueContextStub } from "./test-helpers.js";
 
 registerTestHooks();
@@ -62,29 +62,23 @@ describe("queue ops", () => {
 	test("queue add reports where an already-placed issue came from", () => {
 		/*
 		 * Placement history is the reason the message is built inside the transaction rather than by the
-		 * caller: only the manifest that was read knows where the issue used to be. A `human` entry is the
-		 * case that can move — a sequence member must be removed first, so `addToSequence` refuses it —
-		 * which makes this the branch where the "was …" clause is actually reachable.
+		 * caller: only the manifest that was read knows where the issue used to be. Re-adding a member
+		 * to its own batch is the reachable move — a member of another batch is refused by
+		 * `addToSequence` — so this is where the "was …" clause is actually reached.
 		 */
 		const issue = uniqueIssue();
-		const stub = fakeQueueContext({
-			...emptyQueueManifest(),
-			human: [{ issue, reason: "needs a decision" }],
-			sequences: [{ issues: ["100"], name: "progression-work" }],
-		});
+		const stub = fakeQueueContext(withSequence([issue, "100"]));
 
 		runQueueAdd(
 			parseArgs(["queue", "add", "--issue", issue, "--sequence", "progression-work"]),
 			stub.context,
 		);
 
-		assert.match(humanText(stub.fake), /Moved \(was human\)/u);
-		assert.deepEqual(members(stub), ["100", issue]);
-		assert.equal(
-			stub.current().human.length,
-			0,
-			"the human entry moved, rather than being copied",
+		assert.match(
+			humanText(stub.fake),
+			/Moved \(was batch "progression-work" \(position 1\)\)/u,
 		);
+		assert.deepEqual(members(stub), ["100", issue], "the issue moved to the tail");
 	});
 
 	test("queue add refuses an insertion ahead of a completed member", () => {
@@ -184,10 +178,10 @@ describe("queue ops", () => {
 
 	test("queue add with no placement is a no-op the transaction does not write", () => {
 		/*
-		 * `--gated` with no reason still places the issue in the gated bucket, so the genuinely empty
-		 * mutation is removing something that is not there. Whatever the route, "returned the manifest
-		 * it was given" must mean "wrote nothing" — that is the rule that keeps `queue prune` from
-		 * dirtying a clean checkout.
+		 * Placement is now the only thing `queue add` can do, and it requires both numbers, so the
+		 * genuinely empty mutation is the parser refusing before the transaction opens. Whatever the
+		 * route, "returned the manifest it was given" must mean "wrote nothing" — that is the rule that
+		 * keeps `queue prune` from dirtying a clean checkout.
 		 */
 		const stub = fakeQueueContext(emptyQueueManifest());
 
@@ -286,79 +280,5 @@ describe("queue ops", () => {
 			cleanupIssueArtifacts(first);
 			cleanupIssueArtifacts(second);
 		}
-	});
-
-	test("queue promote refuses a gate whose blocker is still open, naming it", () => {
-		const issue = uniqueIssue();
-		const blocker = uniqueIssue();
-		const stub = fakeQueueContext(
-			{
-				...emptyQueueManifest(),
-				gated: [{ issue, joins: "progression-work", reason: "needs the surface work" }],
-			},
-			{ live: { issues: { [issue]: { openBlockers: [blocker] } } } },
-		);
-
-		assert.throws(
-			() => {
-				runQueuePromote(parseArgs(["queue", "promote", "--issue", issue]), stub.context);
-			},
-			new RegExp(`not promotable yet \\(blocked by open #${blocker}\\)`, "u"),
-		);
-
-		// A refused gate writes nothing: the gate's recorded reason survives for the next attempt.
-		assert.deepEqual(stub.fake.persisted, []);
-		assert.equal(stub.current().gated[0]?.reason, "needs the surface work");
-	});
-
-	test("queue promote --apply promotes exactly the promotable gates", () => {
-		const ready = uniqueIssue();
-		const blocked = uniqueIssue();
-		const blocker = uniqueIssue();
-		const stub = fakeQueueContext(
-			{
-				...emptyQueueManifest(),
-				gated: [
-					{ issue: ready, joins: "progression-work", reason: "waiting on the review" },
-					{ issue: blocked, joins: "progression-work", reason: `waiting on #${blocker}` },
-				],
-			},
-			{ live: { issues: { [blocked]: { openBlockers: [blocker] }, [ready]: {} } } },
-		);
-
-		runQueuePromote(parseArgs(["queue", "promote", "--apply"]), stub.context);
-
-		assert.deepEqual(
-			stub.current().sequences,
-			[{ issues: [ready], name: "progression-work" }],
-			"only the resolved gate moved",
-		);
-		assert.equal(stub.current().gated.length, 1, "the blocked gate is still gated");
-		assert.equal(stub.current().gated[0]?.issue, blocked);
-		assert.match(humanText(stub.fake), new RegExp(`Promoted 1 gate\\(s\\): #${ready} → `, "u"));
-	});
-
-	test("queue promote --apply with nothing promotable is a no-op the transaction does not write", () => {
-		const issue = uniqueIssue();
-		const stub = fakeQueueContext(
-			{
-				...emptyQueueManifest(),
-				gated: [{ issue, reason: "needs a decision" }],
-			},
-			{
-				live: {
-					issues: { [issue]: { found: false } },
-				},
-			},
-		);
-
-		runQueuePromote(parseArgs(["queue", "promote", "--apply"]), stub.context);
-
-		assert.match(humanText(stub.fake), /Nothing to promote/u);
-		assert.deepEqual(
-			stub.fake.persisted,
-			[],
-			"an unchanged manifest is not written, so a clean checkout stays clean",
-		);
 	});
 });

@@ -2,9 +2,14 @@
  * Sandcastle queue manifest: the git-tracked batch/routing state.
  *
  * GitHub issues remain the canonical store for issue state (open/closed,
- * `ready-for-agent`, blocked-by edges) — those are always fetched live. The
- * manifest records only what GitHub cannot express: batch composition and
- * run order, same-file serialization rules, and gate conditions.
+ * `ready-for-agent`/`ready-for-human`, blocked-by edges) — those are always fetched live. The
+ * manifest records only what GitHub cannot express: batch composition and run order, and same-file
+ * serialization rules.
+ *
+ * It used to carry `gated[]` and `human[]` parking buckets as well. Both duplicated state GitHub
+ * already holds — a gate was a blocker edge with a prose copy, and a human item was an issue
+ * without `ready-for-agent` — so an issue that is not in a batch now has exactly one home: GitHub,
+ * read live.
  *
  * A batch has exactly one name: `sequences[].name` is an integration name, and it is the branch
  * (`sandcastle/integration/<name>`), the `--name` argument every queue command takes, and the target
@@ -31,8 +36,8 @@ import { integrationNamePattern } from "../integration/manifest.js";
 import { config, normalizedPath, repoRoot } from "../runtime.js";
 import { migrateQueueManifest } from "./translate.js";
 
-/** Manifest schema version; v1 files are translated on read and written out by `queue migrate`. */
-export const queueManifestVersion = 2;
+/** Manifest schema version; v1 is translated on read, v2 is refused by a v3 reader. */
+export const queueManifestVersion = 3;
 
 const issueNumberSchema = z.string().regex(/^\d+$/u, "must be a numeric GitHub issue number");
 
@@ -68,16 +73,7 @@ export const queueSerializedRuleSchema = z.object({
 	reason: z.string().min(1),
 });
 
-export const queueEntrySchema = z.object({
-	issue: issueNumberSchema,
-	/** Batch the issue joins once its gate clears; `queue promote` prefers it over the title scope. */
-	joins: z.string().min(1).optional(),
-	reason: z.string().min(1),
-});
-
 export const queueManifestSchema = z.object({
-	gated: z.array(queueEntrySchema),
-	human: z.array(queueEntrySchema),
 	sequences: z.array(queueSequenceSchema),
 	serialized: z.array(queueSerializedRuleSchema),
 	updatedAt: z.string().min(1),
@@ -86,7 +82,6 @@ export const queueManifestSchema = z.object({
 
 export type QueueSequence = z.output<typeof queueSequenceSchema>;
 export type QueueSerializedRule = z.output<typeof queueSerializedRuleSchema>;
-export type QueueEntry = z.output<typeof queueEntrySchema>;
 export type QueueManifest = z.output<typeof queueManifestSchema>;
 
 /** Default, relative to the repository root; git-tracked, unlike `.sandcastle/`. */
@@ -104,8 +99,6 @@ export function inPrimaryWorktree(): boolean {
 
 export function emptyQueueManifest(): QueueManifest {
 	return {
-		gated: [],
-		human: [],
 		sequences: [],
 		serialized: [],
 		updatedAt: "",
@@ -161,13 +154,18 @@ export function unknownGateTargets(
  *   writes with — a read never writes, so `updatedAt` in the returned object is regenerated and the
  *   file is untouched until `queue migrate --apply`. Reading it tolerantly is not optional in
  *   practice: the manifest resolves against the primary checkout, so a worktree built before the
- *   migration reads the shared v2 file with its older code, and refusing it would make `queue list`
+ *   migration reads the shared file with its older code, and refusing it would make `queue list`
  *   and `queue check` fail in exactly the worktrees most in need of them. A v1 batch with no
  *   integration name cannot be translated without guessing, so it is refused by name with the
- *   `--assign` instruction.
+ *   `--assign` instruction. A v2 file is the shape that still carried the `gated[]`/`human[]`
+ *   buckets, removed in v3. One whose buckets are empty carries no information v3 lacks, so it
+ *   reads as v3 and is rewritten without them on the next write — that is the upgrade path for a
+ *   repository like this one. One whose buckets hold entries is refused by name rather than
+ *   silently stripped: those issues have nowhere to go automatically, and guessing a batch for them
+ *   is exactly the kind of placement the queue exists to make explicit.
  * @param path - Explicit manifest path; defaults to the configured `queue.file`.
- * @throws {Error} When the file exists but is unreadable, fails schema validation, or repeats a
- *   batch name.
+ * @throws {Error} When the file exists but is unreadable, fails schema validation, repeats a batch
+ *   name, or carries v2 parked entries.
  */
 export function readQueueManifest(path: string = queueManifestPath()): QueueManifest {
 	if (!existsSync(path)) {
@@ -189,7 +187,54 @@ export function readQueueManifest(path: string = queueManifestPath()): QueueMani
 		return readVersionOneManifest(raw, path);
 	}
 
+	if (version === 2) {
+		return readVersionTwoManifest(raw, path);
+	}
+
 	const parsed = queueManifestSchema.safeParse(raw);
+	if (!parsed.success) {
+		throw new Error(`Queue manifest at ${path} is invalid: ${firstIssueMessage(parsed.error)}`);
+	}
+
+	const duplicates = duplicateSequenceNames(parsed.data.sequences);
+	if (duplicates.length > 0) {
+		throw new Error(
+			`Queue manifest at ${path} repeats batch name(s): ${duplicates.join(", ")}. A batch name is an integration; fold the duplicates into one batch.`,
+		);
+	}
+
+	return parsed.data;
+}
+
+/** A v2 entry, which only matters here so a refusal can name the issue it could not place. */
+const parkedEntrySchema = z.object({ issue: z.string() });
+
+const versionTwoParkedSchema = z.object({
+	gated: z.array(parkedEntrySchema).default([]),
+	human: z.array(parkedEntrySchema).default([]),
+});
+
+/**
+ * Reads a v2 manifest, which may still carry the `gated[]`/`human[]` buckets v3 removed.
+ *
+ * @param raw - The parsed v2 file.
+ * @param path - The file's path, for the error message.
+ * @returns The v3 equivalent, with the buckets dropped.
+ * @throws {Error} When either bucket holds an entry, or the remaining manifest is not valid v3.
+ */
+function readVersionTwoManifest(raw: unknown, path: string): QueueManifest {
+	const parked = versionTwoParkedSchema.safeParse(raw);
+	const parkedIssues = parked.success
+		? [...parked.data.gated, ...parked.data.human].map((entry) => `#${entry.issue}`)
+		: [];
+	if (parkedIssues.length > 0) {
+		throw new Error(
+			`Queue manifest at ${path} is version 2 and parks ${parkedIssues.join(", ")} in its \`gated\`/\`human\` buckets, which version ${String(queueManifestVersion)} removed. Blocked-by edges and the \`ready-for-human\` label now carry that state on GitHub: clear the blockers or the label, then place each issue with \`pnpm sandcastle queue add --issue <n> --sequence <batch>\`.`,
+		);
+	}
+
+	const { version: _version, ...rest } = raw as Record<string, unknown>;
+	const parsed = queueManifestSchema.safeParse({ ...rest, version: queueManifestVersion });
 	if (!parsed.success) {
 		throw new Error(`Queue manifest at ${path} is invalid: ${firstIssueMessage(parsed.error)}`);
 	}
@@ -261,17 +306,14 @@ export function referencedIssues(manifest: QueueManifest): ReadonlySet<string> {
 		}
 	}
 
-	for (const entry of [...manifest.gated, ...manifest.human]) {
-		numbers.add(entry.issue);
-	}
-
 	return numbers;
 }
 
-export type QueuePlacement =
-	| { kind: "gated" }
-	| { kind: "human" }
-	| { index: number; kind: "sequence"; name: string };
+export interface QueuePlacement {
+	index: number;
+	kind: "sequence";
+	name: string;
+}
 
 /** Locates an issue's placement in the manifest, or `undefined` when unplaced. */
 export function locateIssue(manifest: QueueManifest, issue: string): undefined | QueuePlacement {
@@ -282,28 +324,10 @@ export function locateIssue(manifest: QueueManifest, issue: string): undefined |
 		}
 	}
 
-	if (manifest.gated.some((entry) => entry.issue === issue)) {
-		return { kind: "gated" };
-	}
-
-	if (manifest.human.some((entry) => entry.issue === issue)) {
-		return { kind: "human" };
-	}
-
 	return undefined;
 }
 
 /** Human-readable placement description used in CLI messages. */
 export function describePlacement(placement: QueuePlacement): string {
-	switch (placement.kind) {
-		case "gated": {
-			return "gated";
-		}
-		case "human": {
-			return "human";
-		}
-		case "sequence": {
-			return `batch "${placement.name}" (position ${placement.index + 1})`;
-		}
-	}
+	return `batch "${placement.name}" (position ${placement.index + 1})`;
 }

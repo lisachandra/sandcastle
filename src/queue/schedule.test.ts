@@ -14,11 +14,12 @@ function issue(number: string, overrides: Partial<LiveIssue> = {}): LiveIssue {
 	return {
 		found: true,
 		number,
-		openBlockers: overrides.openBlockers ?? [],
-		ready: overrides.ready ?? true,
-		state: overrides.state ?? "OPEN",
-		title: overrides.title ?? `Issue ${number}`,
-		wayfinder: overrides.wayfinder ?? false,
+		openBlockers: [],
+		ready: true,
+		state: "OPEN",
+		title: `Issue ${number}`,
+		wayfinder: false,
+		...overrides,
 	};
 }
 
@@ -55,7 +56,7 @@ function plan(
 		...(params.preferred === undefined ? {} : { preferred: params.preferred }),
 		manifest: queue,
 		seen: new Set(params.seen),
-		view: computeQueueView(queue, state, { strictGates: true }),
+		view: computeQueueView(queue, state),
 	});
 }
 

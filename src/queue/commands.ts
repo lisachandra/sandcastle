@@ -3,8 +3,8 @@
  *
  * Thin glue between the parsed CLI options and the queue modules. Reads (`list`, `check`) fetch live
  * GitHub state and render the view; mutations live in `ops.ts`; dispatch lives in `run.ts`. `check`
- * exits 1 on drift and 2 when `--strict-gates` finds a stale gate, so the freshness pass is
- * scriptable while a stale gate stays a distinct failure.
+ * exits 1 on drift, 0 when the queue is clean: drift is the only failure it reports, so the freshness
+ * pass is scriptable as a plain pass/fail.
  *
  * Every collaborator arrives on the {@link QueueContext}: this module names none of the real
  * modules' readers, fetchers, printers, or exit, so a suite can drive a whole subcommand from canned
@@ -30,7 +30,6 @@ import { runQueueLand } from "./land.js";
 import {
 	runQueueAdd,
 	runQueueMigrate,
-	runQueuePromote,
 	runQueuePrune,
 	runQueueRemove,
 	runQueueRule,
@@ -53,7 +52,6 @@ export type QueueSubcommand =
 	| "cancel"
 	| "remove"
 	| "migrate"
-	| "promote"
 	| "sequence"
 	| "bootstrap";
 
@@ -68,7 +66,6 @@ export const queueSubcommands: ReadonlyArray<QueueSubcommand> = [
 	"graph",
 	"list",
 	"prune",
-	"promote",
 	"remove",
 	"rule",
 	"run",
@@ -89,7 +86,6 @@ const mutatingQueueSubcommands: ReadonlySet<QueueSubcommand> = new Set([
 	"clean",
 	"land",
 	"migrate",
-	"promote",
 	"prune",
 	"remove",
 	"rule",
@@ -186,10 +182,6 @@ export function runQueueCommand(
 			runQueueMigrate(options, context);
 			break;
 		}
-		case "promote": {
-			runQueuePromote(options, context);
-			break;
-		}
 		case "prune": {
 			runQueuePrune(options, context);
 			break;
@@ -215,12 +207,11 @@ export function runQueueCommand(
 	}
 }
 
-function liveView(context: QueueContext, strictGates: boolean): QueueView {
+function liveView(context: QueueContext): QueueView {
 	const manifest = context.readManifest();
 	const live = context.fetchLive(manifest);
 	const view = computeQueueView(manifest, live, {
 		gates: context.gates(manifest),
-		strictGates,
 	});
 	/*
 	 * Chain containment is git state, which `computeQueueView` (pure over the manifest and GitHub)
@@ -232,7 +223,7 @@ function liveView(context: QueueContext, strictGates: boolean): QueueView {
 }
 
 function runQueueList(options: CliOptions, context: QueueContext): void {
-	const view = liveView(context, false);
+	const view = liveView(context);
 	if (options.jsonOut) {
 		context.output.json(view, true);
 		return;
@@ -242,24 +233,18 @@ function runQueueList(options: CliOptions, context: QueueContext): void {
 }
 
 function runQueueCheck(options: CliOptions, context: QueueContext): void {
-	const relaxed = liveView(context, false);
-	const strict = options.queueStrictGates === true ? liveView(context, true) : relaxed;
+	const view = liveView(context);
 	if (options.jsonOut) {
-		context.output.json(strict, true);
+		context.output.json(view, true);
 	} else {
-		context.output.line(renderQueueText(strict));
+		context.output.line(renderQueueText(view));
 	}
 
-	if (relaxed.drift.length > 0) {
+	if (view.drift.length > 0) {
 		context.output.problem(
-			`  ✗ Queue drift: ${relaxed.drift.length} problem(s). Resolve before firing.`,
+			`  ✗ Queue drift: ${view.drift.length} problem(s). Resolve before firing.`,
 		);
 		context.exit(1);
-	}
-
-	if (strict.drift.length > relaxed.drift.length) {
-		context.output.problem("  ✗ Stale gates: promote or re-gate the issues listed above.");
-		context.exit(2);
 	}
 
 	context.output.line("  ✓ No queue drift.");
@@ -304,7 +289,7 @@ async function runQueueServe(options: CliOptions, context: QueueContext): Promis
 		 * The page asks for the same view `queue list` prints — through the same context — so a batch
 		 * cannot read READY in one rendering and GATED in the other.
 		 */
-		view: (strictGates) => liveView(context, strictGates),
+		view: () => liveView(context),
 	});
 	context.output.line(`  ✓ Queue graph on ${server.url} (Ctrl+C stops it)`);
 	/*
@@ -325,7 +310,7 @@ async function runQueueServe(options: CliOptions, context: QueueContext): Promis
 }
 
 function runQueueGraph(options: CliOptions, context: QueueContext): void {
-	const view = liveView(context, false);
+	const view = liveView(context);
 	const identifiers = context.repository();
 	const { parallel, profiles } = context.lanes();
 	const graph = buildQueueGraph(view, {

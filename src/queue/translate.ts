@@ -1,14 +1,18 @@
 /*
- * Queue manifest translation: v1 -> v2, as data.
+ * Queue manifest translation: v1 -> v3, as data.
  *
  * Lives apart from the command that writes it because two callers share it: `readQueueManifest`
- * translates a v1 file on read, and `queue migrate` writes the v2 form. The dependency is one-way in
- * the sense that matters — `manifest.ts` imports this module for the translation, and this module
- * imports only the schema and types from `manifest.ts`, never its readers. So the translation holds
- * no repository state of its own and cannot recurse back into a manifest read.
+ * translates a v1 file on read, and `queue migrate` writes the translated form. The dependency is
+ * one-way in the sense that matters — `manifest.ts` imports this module for the translation, and
+ * this module imports only the schema and types from `manifest.ts`, never its readers. So the
+ * translation holds no repository state of its own and cannot recurse back into a manifest read.
  *
  * Exactly one implementation is deliberate: a worktree built before the migration still reads the
  * shared queue file with its older code, and a second translation is a second thing that can disagree.
+ *
+ * v1 parked issues in `gated[]`/`human[]`. v3 has no such buckets, so the translation drops them and
+ * reports the numbers: an issue's parked state is GitHub's (`blocked-by` edges, the
+ * `ready-for-human` label), so the operator clears it there and places it with `queue add`.
  */
 
 import { existsSync, readFileSync } from "node:fs";
@@ -32,10 +36,10 @@ export interface QueueMigrationReport {
 	gates: Array<{ batch: string; from: string; to: string }>;
 	/** `--assign` entries that named no v1 batch. */
 	ignoredAssigns: Array<string>;
-	/** `joins` values that named a v1 short code and were rewritten. */
-	joins: Array<{ from: string; issue: string; to: string }>;
 	/** The migrated manifest; never written unless every batch is named. */
 	manifest: QueueManifest;
+	/** Parked v1 entries v3 cannot carry: their state lives on GitHub now. */
+	parked: Array<{ bucket: "gated" | "human"; issue: string; reason: string }>;
 	/** `name` -> `name` pairs, in v1 run order. */
 	renames: Array<{ from: string; to: string }>;
 	/** Batch names with no v1 `mergeName` and no `--assign`; migration refuses to write. */
@@ -162,15 +166,16 @@ function remap(value: string | undefined, names: ReadonlyMap<string, string>): s
 }
 
 /**
- * - Translates a v1 manifest into v2, reporting everything it changed.
+ * - Translates a v1 manifest into v3, reporting everything it changed.
  * - @param raw - Parsed v1 manifest.
  * - @param assigns - Integration names for batches whose v1 entry had no `mergeName`.
- * - @returns The v2 manifest plus the report `queue migrate` prints.
+ * - @returns The v3 manifest plus the report `queue migrate` prints.
  * - @throws {Error} When `raw` is not a readable v1 manifest.
  * - @remarks Folding is by name: two v1 batches that migrated to one integration name become one
  *   batch whose members are the first batch's members followed by the folded batch's, so position
  *   still satisfies every intra-batch dependency. A folded batch's `notes` are dropped — that prose
- *   is the coordination v2's unique-name rule replaces — and reported so the loss is visible.
+ *   is the coordination v3's unique-name rule replaces — and reported so the loss is visible.
+ *   Parked `gated`/`human` entries are reported, not translated: v3 has no bucket for them.
  */
 export function migrateQueueManifest(
 	raw: unknown,
@@ -252,28 +257,24 @@ export function migrateQueueManifest(
 	}
 
 	const manifest: QueueManifest = {
-		gated: source.gated.map((entry) => ({
-			issue: entry.issue,
-			...(entry.joins === undefined
-				? {}
-				: { joins: remap(entry.joins, names) ?? entry.joins }),
-			reason: entry.reason,
-		})),
-		human: source.human.map((entry) => ({ issue: entry.issue, reason: entry.reason })),
 		sequences: order.map((name) => byName.get(name)).filter((entry) => entry !== undefined),
 		serialized: source.serialized,
 		updatedAt: new Date().toISOString(),
 		version: queueManifestVersion,
 	};
 
-	const joins: QueueMigrationReport["joins"] = [];
-	for (const [index, entry] of source.gated.entries()) {
-		const original = entry.joins;
-		const migrated = manifest.gated[index]?.joins;
-		if (original !== undefined && migrated !== undefined && original !== migrated) {
-			joins.push({ from: original, issue: entry.issue, to: migrated });
-		}
-	}
+	const parked: QueueMigrationReport["parked"] = [
+		...source.gated.map((entry) => ({
+			bucket: "gated" as const,
+			issue: entry.issue,
+			reason: entry.reason,
+		})),
+		...source.human.map((entry) => ({
+			bucket: "human" as const,
+			issue: entry.issue,
+			reason: entry.reason,
+		})),
+	];
 
 	const validated = queueManifestSchema.safeParse(manifest);
 	if (!validated.success) {
@@ -284,8 +285,8 @@ export function migrateQueueManifest(
 		folds,
 		gates,
 		ignoredAssigns,
-		joins,
 		manifest: validated.data,
+		parked,
 		renames,
 		unmapped,
 	};

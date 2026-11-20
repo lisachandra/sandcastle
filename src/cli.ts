@@ -66,7 +66,6 @@ export interface CliOptions {
 	readonly integrationNames: Array<string>;
 	readonly issueNumber: string;
 	readonly issueNumbers: Array<string>;
-	readonly joins?: string;
 	readonly jsonOut: boolean;
 	readonly land?: boolean;
 	readonly landFinish?: boolean;
@@ -81,7 +80,6 @@ export interface CliOptions {
 	readonly quarantineDrift?: boolean;
 	readonly queueApply?: boolean;
 	readonly queueAssigns?: string;
-	readonly queueBucket?: "gated" | "human";
 	readonly queueClosed?: boolean;
 	readonly queueComment?: string;
 	readonly queueCommit?: boolean;
@@ -97,7 +95,6 @@ export interface CliOptions {
 	 */
 	readonly singleSession?: boolean;
 
-	readonly queueIncludeHuman?: boolean;
 	readonly queueKeepEntries?: boolean;
 	/**
 	 * Cross-machine dispatch lease override for one run.
@@ -115,10 +112,8 @@ export interface CliOptions {
 	/** Catalog profile a lane runs; defaults to the lane index modulo the catalog. */
 	readonly queueProfile?: string;
 
-	readonly queuePromoteGates?: boolean;
 	readonly queueRequireClean?: boolean;
 	readonly queueSequence?: string;
-	readonly queueStrictGates?: boolean;
 	readonly queueSubcommand?: QueueSubcommand;
 	readonly queueWrite?: string;
 	readonly reason?: string;
@@ -211,7 +206,6 @@ interface ParsedArgState {
 	integrationNames: Array<string>;
 	issueNumber: string | undefined;
 	issueNumbers: Array<string>;
-	joins: string | undefined;
 	jsonOut: boolean;
 	land: boolean;
 	landFinish: boolean;
@@ -226,7 +220,6 @@ interface ParsedArgState {
 	quarantineDrift: boolean;
 	queueApply: boolean;
 	queueAssigns: string | undefined;
-	queueBucket: "gated" | "human" | undefined;
 	queueClosed: boolean;
 	queueComment: string | undefined;
 	queueCommit: boolean | undefined;
@@ -237,7 +230,6 @@ interface ParsedArgState {
 	queueFormat: undefined | QueueGraphFormat;
 	queueHost: string | undefined;
 
-	queueIncludeHuman: boolean;
 	queueKeepEntries: boolean;
 	queueLease: boolean | undefined;
 	queueOnce: boolean;
@@ -246,10 +238,8 @@ interface ParsedArgState {
 	queuePort: number | undefined;
 	queueProfile: string | undefined;
 
-	queuePromoteGates: boolean;
 	queueRequireClean: boolean;
 	queueSequence: string | undefined;
-	queueStrictGates: boolean;
 	queueSubcommand: undefined | QueueSubcommand;
 	queueWrite: string | undefined;
 	reason: string | undefined;
@@ -305,7 +295,6 @@ function createParsedArgState(): ParsedArgState {
 		integrationNames: [],
 		issueNumber: undefined,
 		issueNumbers: [],
-		joins: undefined,
 		jsonOut: false,
 		land: false,
 		landFinish: false,
@@ -320,7 +309,6 @@ function createParsedArgState(): ParsedArgState {
 		quarantineDrift: false,
 		queueApply: false,
 		queueAssigns: undefined,
-		queueBucket: undefined,
 		queueClosed: false,
 		queueComment: undefined,
 		queueCommit: undefined,
@@ -331,7 +319,6 @@ function createParsedArgState(): ParsedArgState {
 		queueExpandIssues: false,
 		queueFormat: undefined,
 		queueHost: undefined,
-		queueIncludeHuman: false,
 		queueKeepEntries: false,
 		queueLease: undefined,
 		queueOnce: false,
@@ -339,10 +326,8 @@ function createParsedArgState(): ParsedArgState {
 		queueParallel: undefined,
 		queuePort: undefined,
 		queueProfile: undefined,
-		queuePromoteGates: false,
 		queueRequireClean: false,
 		queueSequence: undefined,
-		queueStrictGates: false,
 		queueSubcommand: undefined,
 		queueWrite: undefined,
 		reason: undefined,
@@ -628,14 +613,6 @@ const valueArgHandlers: Record<string, ArgHandler> = {
 		state.issueNumbers.push(...commaSeparated(next, "--issues"));
 		return index + 1;
 	},
-	"--joins": (state, next, index) => {
-		if (next === undefined || next === "" || next.startsWith("-")) {
-			throw new Error("--joins requires a batch name");
-		}
-
-		state.joins = next;
-		return index + 1;
-	},
 	"--max-issues": (state, next, index) => {
 		const parsed = Number(next);
 		if (next === undefined || next === "" || !Number.isInteger(parsed) || parsed < 1) {
@@ -841,28 +818,11 @@ const booleanArgHandlers: Record<string, (state: ParsedArgState) => void> = {
 	"--finish": (state) => {
 		state.landFinish = true;
 	},
-	"--gated": (state) => {
-		if (state.queueBucket !== undefined) {
-			throw new Error("Choose either --gated or --human, not both.");
-		}
-
-		state.queueBucket = "gated";
-	},
 	"--help": (state) => {
 		state.help = true;
 	},
-	"--human": (state) => {
-		if (state.queueBucket !== undefined) {
-			throw new Error("Choose either --gated or --human, not both.");
-		}
-
-		state.queueBucket = "human";
-	},
 	"--ignore-setup": (state) => {
 		state.ignoreSetup = true;
-	},
-	"--include-human": (state) => {
-		state.queueIncludeHuman = true;
 	},
 	"--integration-worktrees": (state) => {
 		state.cleanIntegrations = true;
@@ -904,9 +864,6 @@ const booleanArgHandlers: Record<string, (state: ParsedArgState) => void> = {
 		state.queueOpen = true;
 	},
 
-	"--promote-gates": (state) => {
-		state.queuePromoteGates = true;
-	},
 	"--quarantine-drift": (state) => {
 		state.quarantineDrift = true;
 	},
@@ -955,9 +912,6 @@ const booleanArgHandlers: Record<string, (state: ParsedArgState) => void> = {
 	},
 	"--strict-chain": (state) => {
 		state.strictChain = true;
-	},
-	"--strict-gates": (state) => {
-		state.queueStrictGates = true;
 	},
 	"-h": (state) => {
 		state.help = true;
@@ -1079,31 +1033,13 @@ function finalizeParsedArgs(state: ParsedArgState): CliOptions {
 			throw new Error(`queue requires a subcommand: ${queueSubcommands.join(", ")}`);
 		}
 
-		if (state.queueBucket !== undefined && state.queueSequence !== undefined) {
-			throw new Error("Choose either --sequence or --gated/--human, not both.");
-		}
-
 		if (state.queueSubcommand === "add") {
 			if (state.issueNumber === undefined) {
 				throw new Error("queue add requires --issue <number>.");
 			}
 
-			if (state.queueSequence === undefined && state.queueBucket === undefined) {
-				throw new Error(
-					"queue add requires a placement: --sequence <name> or --gated/--human.",
-				);
-			}
-
-			if (state.queueBucket !== undefined && state.reason === undefined) {
-				throw new Error("queue add with --gated/--human requires --reason <text>.");
-			}
-
-			if (state.after !== undefined && state.queueSequence === undefined) {
-				throw new Error("--after requires --sequence <name>.");
-			}
-
-			if (state.joins !== undefined && state.queueBucket === undefined) {
-				throw new Error("--joins requires --gated or --human.");
+			if (state.queueSequence === undefined) {
+				throw new Error("queue add requires --sequence <batch>.");
 			}
 		} else if (state.queueSubcommand === "sequence" && state.integrationName === undefined) {
 			throw new Error("queue sequence requires --name <batch>.");
@@ -1124,13 +1060,8 @@ function finalizeParsedArgs(state: ParsedArgState): CliOptions {
 			throw new Error("queue rule requires --issues <a,b> and --reason <text>.");
 		}
 
-		if (
-			state.queueSubcommand === "run" &&
-			(state.queueBucket !== undefined || state.queueSequence !== undefined)
-		) {
-			throw new Error(
-				"queue run does not accept --gated/--human/--sequence; place issues with `queue add`.",
-			);
+		if (state.queueSubcommand === "run" && state.queueSequence !== undefined) {
+			throw new Error("queue run does not accept --sequence; place issues with `queue add`.");
 		}
 
 		if (state.queueSubcommand !== "run" && state.queueParallel !== undefined) {
@@ -1382,15 +1313,10 @@ function finalizeParsedArgs(state: ParsedArgState): CliOptions {
 		if (
 			state.queueApply === true &&
 			state.queueSubcommand !== "bootstrap" &&
-			state.queueSubcommand !== "migrate" &&
-			/*
-			 * `queue promote --apply` is the bulk form of a single-gate promotion and is documented in
-			 * `help.ts`. This guard was written for the proposal commands and dropped it by omission.
-			 */
-			state.queueSubcommand !== "promote"
+			state.queueSubcommand !== "migrate"
 		) {
 			throw new Error(
-				"--apply writes a proposal to the manifest; use it with `queue bootstrap`, `queue migrate`, or `queue promote`.",
+				"--apply writes a proposal to the manifest; use it with `queue bootstrap` or `queue migrate`.",
 			);
 		}
 	}
@@ -1512,7 +1438,6 @@ function finalizeParsedArgs(state: ParsedArgState): CliOptions {
 		integrationNames: state.integrationNames,
 		issueNumber: state.issueNumber ?? "",
 		issueNumbers: state.issueNumbers,
-		joins: state.joins,
 		jsonOut: state.jsonOut,
 		land: state.land,
 		landFinish: state.landFinish,
@@ -1527,7 +1452,6 @@ function finalizeParsedArgs(state: ParsedArgState): CliOptions {
 		quarantineDrift: state.quarantineDrift,
 		queueApply: state.queueApply,
 		queueAssigns: state.queueAssigns,
-		queueBucket: state.queueBucket,
 		queueClosed: state.queueClosed,
 		queueComment: state.queueComment,
 		queueCommit: state.queueCommit,
@@ -1538,7 +1462,6 @@ function finalizeParsedArgs(state: ParsedArgState): CliOptions {
 		queueFormat: state.queueFormat,
 
 		queueHost: state.queueHost,
-		queueIncludeHuman: state.queueIncludeHuman,
 		queueKeepEntries: state.queueKeepEntries,
 		queueLease: state.queueLease,
 
@@ -1547,10 +1470,8 @@ function finalizeParsedArgs(state: ParsedArgState): CliOptions {
 		queueParallel: state.queueParallel,
 		queuePort: state.queuePort,
 		queueProfile: state.queueProfile,
-		queuePromoteGates: state.queuePromoteGates,
 		queueRequireClean: state.queueRequireClean,
 		queueSequence: state.queueSequence,
-		queueStrictGates: state.queueStrictGates,
 		queueSubcommand: state.queueSubcommand,
 		queueWrite: state.queueWrite,
 		reason: state.reason,
@@ -1619,19 +1540,19 @@ Setup workflow (harness / manual worktrees):
   runs setupCommands, and links symlinks. No flags prepares the current directory
   (e.g. a clean paseo worktree). Idempotent; safe to re-run.
 Queue workflow (batch manifest + live view):
-  pnpm sandcastle queue add --issue <n> [--sequence <name> | --gated | --human] [--reason <text>] [--after <n>] [--joins <batch>]
+  pnpm sandcastle queue add --issue <n> --sequence <name> [--after <n>]
   pnpm sandcastle queue sequence --name <batch> --issues <a,b,c> [--title <label>] [--roles <n=role,...>]
                                  [--after <integration>] [--notes <text>]
   pnpm sandcastle queue rule [--name <R#>] --issues <a,b> --reason <text>
                              [--delete --name <R#>]
   pnpm sandcastle queue remove --issue <n>
   pnpm sandcastle queue prune --closed [--json]
-  pnpm sandcastle queue list [--json] [--strict-gates]
-  pnpm sandcastle queue check [--json] [--strict-gates]
+  pnpm sandcastle queue list [--json]
+  pnpm sandcastle queue check [--json]
   pnpm sandcastle queue graph [--format <mermaid|json|ascii>] [--expand-issues] [--write <path>]
                               [--comment <n>]
   pnpm sandcastle queue run [--name <batch>] [--max-issues <n>] [--keep-entries] [--dry-run]
-                                     [--land [--create-pr]] [--promote-gates] [--require-clean]
+                                     [--land [--create-pr]] [--require-clean]
   pnpm sandcastle queue land --name <batch> [--create-pr] [--finish] [--dry-run]
   pnpm sandcastle queue migrate [--assign <old>=<name>,...] [--apply] [--dry-run]
   pnpm sandcastle queue bootstrap [--apply] [--dry-run]

@@ -2,7 +2,7 @@
  * `queue commands` — the read path and the enabled check, driven through the injected context.
  *
  * These are the behaviors a human or a script depends on and that nothing asserted before: that
- * `queue check` is a usable signal (0 clean, 1 drift, 2 stale gate), that `queue list --json` is
+ * `queue check` is a usable signal (0 clean, 1 drift), that `queue list --json` is
  * machine-parseable with nothing else on the channel, and that a mutation is refused in a repository
  * that disabled the queue while a read is not.
  *
@@ -66,27 +66,6 @@ describe("queue check", () => {
 		});
 
 		assert.deepEqual(codes, [1]);
-	});
-
-	test("should exit 2 when --strict-gates finds a promotable gate", () => {
-		/*
-		 * A promotable gate is not drift under the default pass — the queue can still run — so the relaxed
-		 * check stays clean and only `--strict-gates` turns it into a failure. That two-pass shape is what
-		 * makes exit 2 distinct from exit 1.
-		 */
-		const codes = exitCodes(
-			{
-				...emptyQueueManifest(),
-				gated: [
-					{ issue: "12", joins: "progression-work", reason: "waiting on the review" },
-				],
-				sequences: [{ issues: ["10"], name: "progression-work" }],
-			},
-			["queue", "check", "--strict-gates"],
-			{ live: { issues: { 10: {}, 12: {} } } },
-		);
-
-		assert.deepEqual(codes, [2]);
 	});
 
 	test("should report the drift on the problem channel, not the payload channel", () => {

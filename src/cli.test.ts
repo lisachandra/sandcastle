@@ -468,29 +468,6 @@ describe("commaSeparated / parseArgs", () => {
 			assert.equal(add.after, "4");
 			// Parsing a queue command succeeds without any model configuration.
 
-			const gated = parseArgs([
-				"queue",
-				"add",
-				"--issue",
-				"6",
-				"--gated",
-				"--reason",
-				"blocked",
-			]);
-			assert.equal(gated.queueBucket, "gated");
-			assert.equal(gated.reason, "blocked");
-
-			const human = parseArgs([
-				"queue",
-				"add",
-				"--issue",
-				"7",
-				"--human",
-				"--reason",
-				"decide",
-			]);
-			assert.equal(human.queueBucket, "human");
-
 			const sequence = parseArgs([
 				"queue",
 				"sequence",
@@ -586,7 +563,7 @@ describe("commaSeparated / parseArgs", () => {
 			assert.throws(() => parseArgs(["queue", "bogus"]), /Unknown queue subcommand/);
 			assert.throws(
 				() => parseArgs(["queue", "add", "--issue", "5"]),
-				/requires a placement/,
+				/requires --sequence <batch>/,
 			);
 			assert.throws(
 				() => parseArgs(["queue", "add", "--sequence", "U2"]),
@@ -594,22 +571,11 @@ describe("commaSeparated / parseArgs", () => {
 			);
 			assert.throws(
 				() => parseArgs(["queue", "add", "--issue", "5", "--gated"]),
-				/requires --reason <text>/,
+				/Unknown argument: --gated/u,
 			);
 			assert.throws(
-				() =>
-					parseArgs([
-						"queue",
-						"add",
-						"--issue",
-						"5",
-						"--gated",
-						"--reason",
-						"x",
-						"--after",
-						"4",
-					]),
-				/--after requires --sequence/,
+				() => parseArgs(["queue", "add", "--issue", "5", "--human"]),
+				/Unknown argument: --human/u,
 			);
 			assert.throws(
 				() =>
@@ -657,10 +623,6 @@ describe("commaSeparated / parseArgs", () => {
 				/--last does not apply/,
 			);
 
-			assert.throws(
-				() => parseArgs(["queue", "add", "--issue", "5", "--gated", "--human"]),
-				/either --gated or --human/,
-			);
 			assert.throws(
 				() => parseArgs(["queue", "sequence", "--issues", "1,2"]),
 				/requires --name <batch>/,
@@ -717,14 +679,12 @@ describe("commaSeparated / parseArgs", () => {
 				"--max-issues",
 				"3",
 				"--keep-entries",
-				"--strict-gates",
 				"--strict-chain",
 			]);
 			assert.equal(run.queueSubcommand, "run");
 			assert.equal(run.integrationName, "U2");
 			assert.equal(run.maxIssues, 3);
 			assert.equal(run.queueKeepEntries, true);
-			assert.equal(run.queueStrictGates, true);
 			assert.equal(run.strictChain, true);
 
 			assert.equal(parseArgs(["queue", "list", "--no-queue"]).queueEnabled, false);
@@ -736,9 +696,17 @@ describe("commaSeparated / parseArgs", () => {
 				/--strict-chain only applies to dispatch/u,
 			);
 
+			/*
+			 * `--strict-gates` and `--gated` are gone with the manifest's parking buckets: a gate is now
+			 * either a batch's `after` or a GitHub `blocked-by` edge, and neither needs a run flag.
+			 */
+			assert.throws(
+				() => parseArgs(["queue", "run", "--strict-gates"]),
+				/Unknown argument: --strict-gates/u,
+			);
 			assert.throws(
 				() => parseArgs(["queue", "run", "--gated"]),
-				/queue run does not accept/u,
+				/Unknown argument: --gated/u,
 			);
 			assert.throws(
 				() => parseArgs(["queue", "run", "--max-issues", "0"]),

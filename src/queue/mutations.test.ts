@@ -11,7 +11,6 @@ import {
 	deleteRule,
 	matchingRules,
 	midChainInsertionConflict,
-	placeIssue,
 	redefinitionDispatchConflict,
 	removeIssue,
 } from "./mutations.js";
@@ -45,15 +44,10 @@ function live(...entries: Array<LiveIssue>): LiveQueueState {
 }
 
 describe("queue mutations", () => {
-	test("defineSequence creates a sequence and lifts gated/human members into it", () => {
-		const start: QueueManifest = {
-			...base(),
-			gated: [{ issue: "2", reason: "waiting" }],
-		};
-		const next = defineSequence(start, { issues: ["1", "2", "3"], name: "U2" });
+	test("defineSequence creates a sequence", () => {
+		const next = defineSequence(base(), { issues: ["1", "2", "3"], name: "U2" });
 
 		assert.deepEqual(next.sequences, [{ issues: ["1", "2", "3"], name: "U2" }]);
-		assert.deepEqual(next.gated, []);
 		assert.equal(locateIssue(next, "2")?.kind, "sequence");
 	});
 
@@ -165,16 +159,6 @@ describe("queue mutations", () => {
 		}, /--roles names #2/u);
 	});
 
-	test("placeIssue keeps the join target across a re-gate", () => {
-		const start: QueueManifest = {
-			...base(),
-			gated: [{ issue: "5", joins: "V", reason: "waiting" }],
-		};
-		const next = placeIssue(start, { issue: "5", reason: "still waiting", target: "gated" });
-
-		assert.deepEqual(next.gated, [{ issue: "5", joins: "V", reason: "still waiting" }]);
-	});
-
 	test("defineSequence refuses to steal issues from another sequence", () => {
 		const start = defineSequence(base(), { issues: ["1", "2"], name: "U2" });
 
@@ -189,10 +173,9 @@ describe("queue mutations", () => {
 		}, /contains duplicates/u);
 	});
 
-	test("addToSequence appends, lifts gated issues, and preserves other sequences", () => {
+	test("addToSequence appends and preserves other sequences", () => {
 		const start: QueueManifest = {
 			...base(),
-			gated: [{ issue: "5", reason: "waiting" }],
 			sequences: [
 				{ issues: ["1"], name: "U1" },
 				{ issues: [], name: "U2" },
@@ -204,7 +187,7 @@ describe("queue mutations", () => {
 		});
 
 		assert.deepEqual(u2?.issues, ["5"]);
-		assert.deepEqual(next.gated, []);
+		assert.deepEqual(next.sequences[0], { issues: ["1"], name: "U1" });
 	});
 
 	test("addToSequence honors --after for insertion position", () => {
@@ -250,18 +233,6 @@ describe("queue mutations", () => {
 		}, /--after 9 is not a member/u);
 	});
 
-	test("placeIssue adds to gated and always moves the issue from anywhere", () => {
-		const start = defineSequence(base(), { issues: ["1"], name: "U2" });
-		const gated = placeIssue(start, { issue: "1", reason: "blocked", target: "gated" });
-
-		assert.deepEqual(gated.gated, [{ issue: "1", reason: "blocked" }]);
-		assert.deepEqual(gated.sequences, [{ issues: [], name: "U2" }]);
-
-		const human = placeIssue(gated, { issue: "1", reason: "decide", target: "human" });
-		assert.deepEqual(human.gated, []);
-		assert.deepEqual(human.human, [{ issue: "1", reason: "decide" }]);
-	});
-
 	test("addRule appends a rule and upserts on the same issue set regardless of order", () => {
 		const withRule = addRule(base(), { issues: ["2", "1"], name: "R1", reason: "same file" });
 		assert.deepEqual(withRule.serialized, [
@@ -281,16 +252,14 @@ describe("queue mutations", () => {
 		}, /contains duplicates/u);
 	});
 
-	test("removeIssue removes an issue from every placement and throws when unplaced", () => {
+	test("removeIssue removes an issue from its batch and throws when unplaced", () => {
 		const start: QueueManifest = {
 			...base(),
-			gated: [{ issue: "2", reason: "waiting" }],
 			sequences: [{ issues: ["1", "2"], name: "U2" }],
 		};
 		const next = removeIssue(start, "2");
 
 		assert.deepEqual(next.sequences, [{ issues: ["1"], name: "U2" }]);
-		assert.deepEqual(next.gated, []);
 
 		assert.throws(() => {
 			removeIssue(next, "2");
@@ -404,7 +373,7 @@ describe("queue mutations", () => {
 			/#11 of batch/u,
 		);
 
-		// An issue placed outside any sequence (gated/human) never chains behind a completed member.
+		// An issue outside any batch never chains behind a completed member.
 		assert.equal(
 			midChainInsertionConflict({ isReused: () => true, issue: "99", manifest: base() }),
 			undefined,

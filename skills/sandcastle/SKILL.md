@@ -24,9 +24,10 @@ Two artifacts matter:
 
 - **Batch** — a named sequence of issues, run in order; `name` IS the integration name.
 - **Ready** — every member is open and `ready-for-agent`, and no blocker outside the batch is open.
-- **Gated** — a declared wait. `after <batch>` holds a batch until that integration has landed on
-  the base branch; `queue add --gated` holds one issue until its condition clears. Gates are not
-  drift, and `queue run` passes over them silently.
+- **Gated** — a declared wait, and there are exactly two kinds. `after <batch>` holds a whole batch
+  until that integration has landed on the base branch. A GitHub `blocked-by` edge holds one issue
+  until its blocker closes; that is GitHub's state, not the manifest's, so nothing has to record it.
+  Gates are not drift, and `queue run` passes over them silently.
 - **Drift** — the queue and GitHub disagreeing about reality: a `ready-for-agent` issue in no
   batch, a batch naming a closed issue, an `after` naming a batch that no longer exists. Fix drift
   before firing anything.
@@ -86,8 +87,10 @@ Two modes, one per question.
 1. **Read the current shape.** `pnpm sandcastle queue list` — READY/GATED plus drift.
 2. **Place the work.** `queue bootstrap` proposes placements for the unplaced backlog
    (`--apply` writes them, `--dry-run` reports). By hand: `queue add --issue <n> --sequence
-<batch>` to join a batch, `--gated --reason "<condition>"` for a wait, `--human --reason "..."`
-   for a decision session a human must sit in.
+<batch>` to join a batch. A blocked issue still joins normally: its `blocked-by` edge lives on
+   GitHub, and an edge whose blocker is an earlier member of the same batch is satisfied by
+   position. Human-only work never joins a batch at all — file it `ready-for-human` and leave it
+   unplaced.
 3. **Shape the batch.** `pnpm sandcastle queue sequence --name <integration-work> --issues
 <a,b,c>` sets membership in run order, with `--after <batch>` for a run-order gate, `--title`,
    `--roles <n=role,...>`, and `--notes`.
@@ -96,7 +99,7 @@ Two modes, one per question.
    `queue rule --delete --name <R#>` (or match `--issues` exactly); `queue check` flags a rule
    whose members all sit in one batch, and retiring it is how the pre-flight returns to no-drift.
 5. **Check.** `pnpm sandcastle queue check` must report **no drift** before a batch fires — it
-   exits 1 on drift and 2 when `--strict-gates` also finds a stale gate.
+   exits 1 on drift, and 0 when the queue is clean.
 6. **Hand the graph to a human** when a decision is needed: `pnpm sandcastle queue graph` renders
    run order, gates, and rules as Mermaid (works in any GitHub comment), `--write <path>` commits
    a diffable page, `queue serve` opens it as a local page.
@@ -111,11 +114,11 @@ Two modes, one per question.
   GitHub's edges.
 - **One name, one batch.** A batch name is unique and is the integration name, so two batches can
   never share a branch; folding two into one is a `queue sequence` edit, not a note.
-- **`--after` self-clears.** A gate opens when the integration lands; `--gated` on an issue needs
-  `queue promote` (`--apply` promotes every gate that has come ready), and `--human` never
-  auto-promotes.
-- **Never queue a `wayfinder:grilling` issue.** A grilling is a human decision session — `--human`
-  — not an agent run.
+- **`--after` self-clears.** A gate opens when the integration lands on the base branch. The
+  per-issue kind self-clears too: closing an issue deletes its `blocked-by` edges, so a blocked
+  issue becomes ordinary unplaced backlog the moment its last blocker closes.
+- **Never queue a `wayfinder:*` issue.** A decision session is not an agent run, so it is excluded
+  from placement entirely rather than parked.
 
 ## Review follow-ups (the contract that keeps the queue honest)
 
@@ -149,13 +152,14 @@ never learns about them. When you run any review — a sandcastle phase or a man
    tail, which is always safe). Add an `R<n>` rule for a new same-file collision. The new issue
    must already carry `ready-for-agent`: a member without it reads GATED, and the run stops and
    names the batch rather than starting unrelated work, so a follow-up filed without the label
-   stalls the queue. These are the only queue writes a review makes — never the `human` array
-   (grilling registrations only), and almost never another batch: cross-batch registration is
-   the duplicate-search exception above, only when that batch is not composed, and even then prefer noting
-   the overlap on the existing member. A follow-up crucial to the batch landing correctly that
-   carries a question only a human can answer is the one `ready-for-human` exception: either halt
-   the run and surface the question with the issue reference, or register it into the batch — the
-   batch reads GATED at that member and stops there, blocked by mechanism rather than hope.
+   stalls the queue. These are the only queue writes a review makes — never another batch, almost:
+   cross-batch registration is the duplicate-search exception above, only when that batch is not
+   composed, and even then prefer noting the overlap on the existing member. Human work never
+   becomes a manifest entry, and it has two tiers: work only a human can do (a credential, a Studio
+   run, a live-testing gate) is filed `ready-for-human` and left unplaced — never drift, never a
+   batch member — while a follow-up crucial to this batch landing correctly that carries a question
+   only a human can answer is filed `ready-for-human` and registered into the batch's tail: that
+   member reads GATED, so the batch stops there, blocked by mechanism rather than hope.
    A batch that is **already composed** cannot take a new member — `queue land`
    refuses a hand-off whose composition predates the tail rather than shipping a PR that closes an
    issue it does not carry — so file the issue, name the intended batch in its body, and leave

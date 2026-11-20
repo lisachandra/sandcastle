@@ -119,18 +119,11 @@ describe("queue live state", () => {
 		assert.deepEqual(eight.openBlockers, []);
 	});
 
-	test("skips the graphql call entirely when nothing is referenced", () => {
+	test("skips the graphql call entirely when nothing is referenced and nothing is ready", () => {
 		let graphqlCalls = 0;
 		const gh = (command: string): string => {
 			if (command.startsWith("gh issue list")) {
-				return JSON.stringify([
-					{
-						labels: [{ name: "ready-for-agent" }],
-						number: 9,
-						state: "OPEN",
-						title: "Nine",
-					},
-				]);
+				return JSON.stringify([{ labels: [], number: 9, state: "OPEN", title: "Nine" }]);
 			}
 
 			throw new Error(`unexpected gh command: ${command}`);
@@ -146,8 +139,59 @@ describe("queue live state", () => {
 			readyLabel: "ready-for-agent",
 		});
 
-		assert.equal(graphqlCalls, 0);
-		assert.deepEqual(live.readyIssues, [{ number: "9", title: "Nine" }]);
+		assert.equal(graphqlCalls, 0, "no issue needs a blocker edge, so gh is never asked");
+		assert.deepEqual(live.readyIssues, []);
+	});
+
+	test("fetches blocker edges for the ready backlog, not just the referenced numbers", () => {
+		/*
+		 * A blocked unplaced issue is waiting, not drift, and the view can only tell those apart with the
+		 * edge in hand — so the ready backlog is scanned even when the manifest references nothing. The
+		 * backlog is what makes this query grow, which is why it is chunked here.
+		 */
+		const scanned: Array<string> = [];
+		const gh = (command: string): string => {
+			if (command.startsWith("gh issue list")) {
+				return JSON.stringify([
+					{
+						labels: [{ name: "ready-for-agent" }],
+						number: 9,
+						state: "OPEN",
+						title: "Nine",
+					},
+				]);
+			}
+
+			if (command.startsWith("gh repo view")) {
+				return "lisachandra/rbxts\n";
+			}
+
+			throw new Error(`unexpected gh command: ${command}`);
+		};
+
+		const live = fetchLiveQueueState({
+			gh,
+			graphql: (query) => {
+				scanned.push(query);
+				return JSON.stringify({
+					data: {
+						repository: {
+							i9: {
+								blockedBy: { nodes: [{ number: 4, state: "OPEN" }] },
+								number: 9,
+								state: "OPEN",
+							},
+						},
+					},
+				});
+			},
+			numbers: new Set<string>(),
+			readyLabel: "ready-for-agent",
+		});
+
+		assert.equal(scanned.length, 1);
+		assert.match(scanned[0] ?? "", /i9: issue\(number: 9\)/u);
+		assert.deepEqual(live.issues.get("9")?.openBlockers, ["4"]);
 	});
 
 	test("tolerates referenced numbers missing from the issue list and missing graphql nodes", () => {

@@ -97,8 +97,8 @@ export function ruleConflicts(
  * - @param params - Manifest, live view, batch filter, the preferred batch, and the issues already
  *   dispatched this run.
  * - @returns The next sequence to run, or a rendered reason why nothing can run.
- * - @remarks Re-read the view between batches: a review that registered a follow-up, promoted a gate,
- *   or filed a new `ready-for-agent` issue changes what this returns on the next call.
+ * - @remarks Re-read the view between batches: a review that registered a follow-up, closed a
+ *   blocker, or filed a new `ready-for-agent` issue changes what this returns on the next call.
  * - @remarks A batch that grew members while it ran is unfinished work, so it is tried before
  *   manifest order. When it cannot continue, the reason names that batch rather than silently
  *   falling through to an unrelated one - firing a different batch first is how a follow-up

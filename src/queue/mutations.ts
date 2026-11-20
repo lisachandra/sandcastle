@@ -6,11 +6,10 @@
  * logic stays testable without a filesystem.
  *
  * Move semantics:
- * - `placeIssue` (gated/human) always moves the issue from wherever it currently is —
- *   promoting a gated issue into a batch or demoting one back is a normal flow.
- * - `addToSequence` moves automatically out of gated/human, but throws when the issue
- *   already sits in a different sequence: silently rewriting another batch's
- *   composition is how queues go stale. Use `removeIssue` first for a deliberate move.
+ * - `addToSequence` appends or inserts an issue, but throws when the issue already sits in a
+ *   different sequence: silently rewriting another batch's composition is how queues go stale. Use
+ *   `removeIssue` first for a deliberate move. A blocked or human-held issue is not a placement the
+ *   manifest tracks — GitHub is — so joining a batch is unconditional.
  * - `defineSequence` redefines its own sequence freely; it throws when it would
  *   steal an issue from a different sequence.
  */
@@ -18,56 +17,9 @@
 import {
 	describePlacement,
 	locateIssue,
-	type QueueEntry,
 	type QueueManifest,
 	type QueueSequence,
 } from "./manifest.js";
-
-export interface PlaceIssueParams {
-	issue: string;
-	/**
-	 * Batch this issue joins when its gate clears; the previous entry's target is kept when
-	 * omitted.
-	 */
-	joins?: string;
-	reason: string;
-	target: "gated" | "human";
-}
-
-/** Inserts or updates an issue into the gated or human bucket, removing any other placement. */
-export function placeIssue(manifest: QueueManifest, params: PlaceIssueParams): QueueManifest {
-	const sequences: QueueManifest["sequences"] = [];
-	for (const sequence of manifest.sequences) {
-		const issues = sequence.issues.filter((member) => member !== params.issue);
-		sequences.push(
-			issues.length === sequence.issues.length ? sequence : { ...sequence, issues },
-		);
-	}
-
-	const stripped: QueueManifest = {
-		...manifest,
-		gated: manifest.gated.filter((entry) => entry.issue !== params.issue),
-		human: manifest.human.filter((entry) => entry.issue !== params.issue),
-		sequences,
-	};
-
-	/*
-	 * `joins` survives a re-gate: refining an entry's reason must not silently drop the batch it is
-	 * waiting for, which is what forced promotion to guess the target from the issue title.
-	 */
-	const previous = [...manifest.gated, ...manifest.human].find(
-		(candidate) => candidate.issue === params.issue,
-	);
-	const joins = params.joins ?? previous?.joins;
-	const entry: QueueEntry = {
-		issue: params.issue,
-		...(joins === undefined ? {} : { joins }),
-		reason: params.reason,
-	};
-	return params.target === "gated"
-		? { ...stripped, gated: [...stripped.gated, entry] }
-		: { ...stripped, human: [...stripped.human, entry] };
-}
 
 export interface AddToSequenceParams {
 	/** Insert after this issue number instead of appending. */
@@ -76,7 +28,7 @@ export interface AddToSequenceParams {
 	sequence: string;
 }
 
-/** Appends (or inserts) an issue into a sequence, lifting it out of gated/human. */
+/** Appends (or inserts) an issue into a sequence, moving it within that sequence if need be. */
 export function addToSequence(manifest: QueueManifest, params: AddToSequenceParams): QueueManifest {
 	const sequence = manifest.sequences.find((entry) => entry.name === params.sequence);
 	if (sequence === undefined) {
@@ -98,13 +50,7 @@ export function addToSequence(manifest: QueueManifest, params: AddToSequencePara
 		);
 	}
 
-	const stripped: QueueManifest = {
-		...manifest,
-		gated: manifest.gated.filter((entry) => entry.issue !== params.issue),
-		human: manifest.human.filter((entry) => entry.issue !== params.issue),
-	};
-
-	const sequences = stripped.sequences.map((entry) => {
+	const sequences = manifest.sequences.map((entry) => {
 		if (entry.name !== params.sequence) {
 			return entry;
 		}
@@ -132,8 +78,7 @@ export function addToSequence(manifest: QueueManifest, params: AddToSequencePara
 		return { ...entry, issues };
 	});
 
-	const next: QueueManifest = { ...stripped, sequences };
-	return next;
+	return { ...manifest, sequences };
 }
 
 export interface MidChainInsertionParams {
@@ -174,9 +119,8 @@ export function midChainInsertionConflict(params: MidChainInsertionParams): stri
 		return (
 			`#${member} of batch "${sequence.name}" already completed; inserting #${params.issue} ` +
 			"ahead of it chains that member's pre-insertion branch as the next base, so later " +
-			"members build without this one. Append to the batch tail instead (omit --after) or " +
-			"register it gated: " +
-			`\`sandcastle queue add --issue ${params.issue} --gated --reason "..."\`.`
+			"members build without this one. Append to the batch tail instead (omit --after), or " +
+			`place it in another batch with \`sandcastle queue add --issue ${params.issue} --sequence <batch>\`.`
 		);
 	}
 
@@ -197,8 +141,8 @@ export interface RedefinitionDispatchParams {
 function redefinitionRefusal(name: string, member: string, why: string): string {
 	return (
 		`#${member} of batch "${name}" has already been dispatched; a redefinition that ${why}. Keep ` +
-		"the dispatched members first, in their run order, and add new work after them (or register " +
-		'it gated: `sandcastle queue add --issue <n> --gated --reason "..."`).'
+		"the dispatched members first, in their run order, and add new work after them (or place it " +
+		"in another batch with `sandcastle queue add --issue <n> --sequence <batch>`)."
 	);
 }
 
@@ -374,10 +318,7 @@ export function defineSequence(
 	 */
 	const sequences = placeBatch(kept, redefined, params, previousIndex);
 
-	const gated = manifest.gated.filter((entry) => !claimed.has(entry.issue));
-	const human = manifest.human.filter((entry) => !claimed.has(entry.issue));
-
-	return { ...manifest, gated, human, sequences };
+	return { ...manifest, sequences };
 }
 
 export interface AddRuleParams {
@@ -504,8 +445,6 @@ export function removeIssue(manifest: QueueManifest, issue: string): QueueManife
 
 	const next: QueueManifest = {
 		...manifest,
-		gated: manifest.gated.filter((entry) => entry.issue !== issue),
-		human: manifest.human.filter((entry) => entry.issue !== issue),
 		sequences,
 	};
 
@@ -568,39 +507,4 @@ export function deleteSequence(manifest: QueueManifest, name: string): QueueMani
 		...manifest,
 		sequences: manifest.sequences.filter((entry) => entry.name !== name),
 	};
-}
-
-export interface PromoteIssueParams {
-	issue: string;
-	/** Target sequence; typically the issue's conventional-commit scope. */
-	sequence: string;
-}
-
-/**
- * - Lifts a gated issue into a sequence, creating that sequence when it does not exist yet.
- * - @param manifest - The queue manifest.
- * - @param params - The gated issue and its target sequence.
- * - @returns A manifest with the issue removed from `gated` and appended to the sequence.
- * - @throws {Error} When the issue is not gated, so promotion cannot silently rewrite a placement.
- */
-export function promoteIssue(manifest: QueueManifest, params: PromoteIssueParams): QueueManifest {
-	if (!manifest.gated.some((entry) => entry.issue === params.issue)) {
-		throw new Error(
-			`Issue #${params.issue} is not gated; use \`sandcastle queue add --issue ${params.issue} --sequence ${params.sequence}\` instead.`,
-		);
-	}
-
-	const stripped: QueueManifest = {
-		...manifest,
-		gated: manifest.gated.filter((entry) => entry.issue !== params.issue),
-	};
-
-	if (!stripped.sequences.some((entry) => entry.name === params.sequence)) {
-		return {
-			...stripped,
-			sequences: [...stripped.sequences, { issues: [params.issue], name: params.sequence }],
-		};
-	}
-
-	return addToSequence(stripped, { issue: params.issue, sequence: params.sequence });
 }

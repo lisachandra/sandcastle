@@ -44,7 +44,7 @@ function issue(number: string, overrides: Partial<LiveIssue> = {}): LiveIssue {
 		number,
 		openBlockers: [],
 		ready: true,
-		state: overrides.state ?? "OPEN",
+		state: "OPEN",
 		title: `Issue ${number}`,
 		wayfinder: false,
 		...overrides,

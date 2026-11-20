@@ -88,17 +88,24 @@ pnpm sandcastle queue sequence --name <batch> --issues 40,41,42
 pnpm sandcastle queue rule --name R1 --issues 41,42 --reason "same file"
 ```
 
-`queue add --gated` parks an issue until a stated condition clears; `--human` marks a decision that needs
-a person and is never auto-promoted. A `queue check` that reports drift means the manifest and GitHub
-disagree — an unplaced `ready-for-agent` issue, a closed issue still in a batch — and it must be clean
-before firing.
+`queue add --issue <n> --sequence <batch>` places an issue; a blocked one still joins normally,
+because its `blocked-by` edge lives on GitHub and position inside the batch satisfies an edge whose
+blocker is an earlier member. Human-only work never joins a batch: file it `ready-for-human` and leave
+it unplaced. A `queue check` that reports drift means the manifest and GitHub disagree — an unplaced
+`ready-for-agent` issue, a closed issue still in a batch — and it must be clean before firing.
 
-### Gates between batches
+### Gates
 
-A batch that needs another batch's commits is declared with `--after <batch>` and stays GATED until that
-integration is an ancestor of the base branch. It clears itself once the PR merges, so no manual step is
-needed. Prose like "runs after X merges" is invisible to the scheduler — that is the bug `--after`
-exists to replace.
+A wait needs no manifest entry. There are two kinds, and both come from state that already exists:
+
+- **Between batches.** A batch that needs another batch's commits declares `--after <batch>` and stays
+  GATED until that integration is an ancestor of the base branch. It clears itself once the PR merges.
+  Prose like "runs after X merges" is invisible to the scheduler — that is the bug `--after` exists to
+  replace.
+- **Between issues.** A GitHub `blocked-by` edge holds one issue until its blocker closes. A blocked
+  issue is quiet rather than drift while the edge is open, and surfaces as ordinary unplaced backlog
+  the moment the last blocker closes, so the wait has an end somebody notices. Closing an issue
+  deletes its edges, so this kind self-clears too.
 
 ## Landing
 

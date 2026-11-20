@@ -25,22 +25,16 @@ const topics = {
 			"--after <m>        Insert after member <m> instead of appending. From a member worktree,",
 			"                   <m> must be your own issue; refused when a later member of the batch",
 			"                   already completed (the dispatcher would chain past the insertion)",
-			"--gated            Cannot start until --reason is resolved",
-			"--human            Never queued; needs a human decision session",
-			"--reason <text>    Why the issue is gated or human",
-			"--joins <batch>    Batch it joins once its gate clears",
+			"--sequence <name>  Batch to place it in (required)",
 		],
 		notes: [
-			"Requires exactly one of --sequence, --gated, or --human.",
-			"--joins records the batch a gated issue moves into; promote prefers it over the title scope.",
+			"A blocked issue still joins a batch: position satisfies a blocked-by edge whose blocker is an",
+			"earlier member, so the wait needs no separate record. Human-only work never enters the",
+			"manifest at all — file it `ready-for-human` on GitHub and leave it unplaced.",
 			"queue run re-reads the batch order before each member, so --after your own issue dispatches",
 			"the follow-up next, chained from your branch — no re-fire needed.",
 		],
-		usage: [
-			"pnpm sandcastle queue add --issue <n> --sequence <batch> [--after <m>]",
-			'pnpm sandcastle queue add --issue <n> --gated --reason "<blocking condition>"',
-			'pnpm sandcastle queue add --issue <n> --human --reason "<decision needed>"',
-		],
+		usage: ["pnpm sandcastle queue add --issue <n> --sequence <batch> [--after <m>"],
 	},
 	"bootstrap": {
 		flags: [
@@ -49,7 +43,8 @@ const topics = {
 		],
 		notes: [
 			"Groups the unplaced ready-for-agent backlog by the conventional scope in each title.",
-			"wayfinder:* tickets become --human entries; issues with open blockers become --gated.",
+			"A blocked issue is left alone: an open blocked-by edge is a wait, not missing placement.",
+			"wayfinder:* tickets and blocked issues are left unplaced; the next run picks them up.",
 			"Scopes that already have a sequence are skipped rather than merged.",
 		],
 		usage: ["pnpm sandcastle queue bootstrap [--apply] [--dry-run]"],
@@ -67,15 +62,12 @@ const topics = {
 		usage: ["pnpm sandcastle queue cancel", "pnpm sandcastle queue cancel --force"],
 	},
 	"check": {
-		flags: [
-			"--json  Machine-readable queue view",
-			"--strict-gates  Count a promotable gate as drift",
-		],
+		flags: ["--json  Machine-readable queue view"],
 		notes: [
-			"Exit 0: no drift. Exit 1: drift. Exit 2: --strict-gates found more than the relaxed pass.",
+			"Exit 0: no drift. Exit 1: drift.",
 			"Safe to run after any review that filed follow-up issues.",
 		],
-		usage: ["pnpm sandcastle queue check [--json] [--strict-gates]"],
+		usage: ["pnpm sandcastle queue check [--json]"],
 	},
 	"clean": {
 		flags: [
@@ -219,12 +211,9 @@ const topics = {
 	},
 
 	"list": {
-		flags: [
-			"--json  Machine-readable queue view",
-			"--strict-gates  Count a promotable gate as drift",
-		],
+		flags: ["--json  Machine-readable queue view"],
 		notes: ["Read-only: fetches live issue state and never writes the manifest."],
-		usage: ["pnpm sandcastle queue list [--json] [--strict-gates]"],
+		usage: ["pnpm sandcastle queue list [--json]"],
 	},
 	"migrate": {
 		flags: [
@@ -267,21 +256,6 @@ const topics = {
 			"pnpm sandcastle merge-integrations --name <name> --integrations a,b [--base main]",
 		],
 	},
-	"promote": {
-		flags: [
-			"--apply            Promote every promotable gate (default: one --issue)",
-			"--issue <n>        Promote this gate",
-			"--sequence <name>  Target sequence (default: the scope in the issue title)",
-		],
-		notes: [
-			"Promotable = open, ready-for-agent, and no open blocker left.",
-			"An issue that is not gated, or still blocked, is refused; use queue add to place it.",
-		],
-		usage: [
-			"pnpm sandcastle queue promote --apply",
-			"pnpm sandcastle queue promote --issue <n> [--sequence <batch>]",
-		],
-	},
 	"prune": {
 		flags: [
 			"--closed   Prune references to CLOSED issues (required to act)",
@@ -289,7 +263,6 @@ const topics = {
 		],
 		notes: [
 			"A closed issue in a batch gates it forever; this is the CLI exit for that state.",
-			"`human` entries are never pruned — a finished decision session is still a record.",
 			"Referenced-but-missing issues stay as drift; investigate those by hand.",
 		],
 		usage: ["pnpm sandcastle queue prune --closed [--json] [--dry-run]"],
@@ -300,20 +273,19 @@ const topics = {
 			"--queue  Force the queue workflow on for this invocation",
 			"--no-queue  Bypass the queue workflow for this invocation",
 			"--queue-commit  Commit the manifest after a mutation (never pushes)",
-			"--strict-gates  Count a promotable gate as drift (list, check)",
 			"--strict-chain  Abort on a rewound chain instead of warning (run)",
 		],
 		notes: [
 			"GitHub issues stay canonical for issue state; the manifest (sandcastle.queue.json, git",
 			"tracked) records only what GitHub cannot express: batch composition and run order,",
-			"serialization rules, and gates. It lives in the primary checkout, so a review running in",
+			"and serialization rules. It lives in the primary checkout, so a review running in",
 			"a worktree registers follow-ups in the real queue.",
 		],
 		usage: [
 			"pnpm sandcastle queue <subcommand> [options]",
 			"",
 			"Subcommands:",
-			"  add        Place an issue in a batch, a gate, or the human bucket",
+			"  add        Place an issue in a batch",
 			"  bootstrap  Propose placements for the unplaced ready backlog",
 			"  cancel     Clear a dead run's locks and dispatch lease",
 			"  check      Exit non-zero while the queue and GitHub disagree",
@@ -321,7 +293,7 @@ const topics = {
 			"  graph      Render the run order as a Mermaid diagram (or json/ascii)",
 			"  land       Compose a batch and open its PR (the human merge gate)",
 			"  list       Live READY/GATED view plus drift",
-			"  migrate    Translate a v1 manifest to v2",
+			"  migrate    Translate a v1 manifest to the current format",
 			"  prune      Drop references to closed issues",
 			"  remove     Take an issue out of every placement",
 			"  rule       Declare or retire a same-file serialization rule (R<n>)",
@@ -501,7 +473,6 @@ const queueTopics: ReadonlySet<string> = new Set([
 	"land",
 	"list",
 	"migrate",
-	"promote",
 	"prune",
 	"queue",
 	"remove",

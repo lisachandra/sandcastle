@@ -76,12 +76,8 @@ export interface QueueGraphEdge {
 
 export interface QueueGraph {
 	edges: Array<QueueGraphEdge>;
-	/** Gated issues that join a batch once their condition clears. */
-	gated: QueueView["gated"];
 	/** Set by the caller: only the JSON payload and the sticky comment expose it. */
 	generatedAt: string;
-	/** Issues that are never queued; they need a human decision session. */
-	human: QueueView["human"];
 	/**
 	 * Parallel dispatch ranks, present only when the repository runs more than one batch at a time.
 	 *
@@ -400,9 +396,7 @@ export function buildQueueGraph(view: QueueView, options: QueueGraphOptions): Qu
 	];
 	const graph: QueueGraph = {
 		edges,
-		gated: view.gated,
 		generatedAt: options.generatedAt,
-		human: view.human,
 		nodes,
 		repository: options.repository,
 		rules: view.rules,
@@ -1066,21 +1060,6 @@ export function renderQueueMarkdown(graph: QueueGraph, options: QueueMermaidOpti
 		}
 	}
 
-	if (graph.gated.length > 0) {
-		lines.push("", "**Gated** (joins a batch once the condition clears)", "");
-		for (const entry of graph.gated) {
-			const joins = entry.joins === undefined ? "" : ` → ${entry.joins}`;
-			lines.push(`- #${entry.issue}${joins} — ${entry.reason}`);
-		}
-	}
-
-	if (graph.human.length > 0) {
-		lines.push("", "**Human** (never queued; needs a decision session)", "");
-		for (const entry of graph.human) {
-			lines.push(`- #${entry.issue} — ${entry.reason}`);
-		}
-	}
-
 	lines.push(
 		"",
 		"---",
@@ -1157,21 +1136,6 @@ export function renderQueueAscii(graph: QueueGraph): string {
 				const route = `${edge.from} → ${edge.to}`.padEnd(18);
 				lines.push(`    ${kind.padEnd(8)} ${route} ${edge.label}`);
 			}
-		}
-	}
-
-	if (graph.gated.length > 0) {
-		lines.push("", "  Gated (joins a batch once the condition clears):");
-		for (const entry of graph.gated) {
-			const joins = entry.joins === undefined ? "" : ` → ${entry.joins}`;
-			lines.push(`    #${entry.issue}${joins} — ${entry.reason}`);
-		}
-	}
-
-	if (graph.human.length > 0) {
-		lines.push("", "  Human (never queued):");
-		for (const entry of graph.human) {
-			lines.push(`    #${entry.issue} — ${entry.reason}`);
 		}
 	}
 

@@ -3,14 +3,16 @@
  *
  * A repository that has never had a manifest cannot satisfy `queue check` — every open
  * `ready-for-agent` issue counts as drift — and a review has no batch to register follow-ups into.
- * The proposal groups the backlog by the conventional scope in each title (the same scope
- * vocabulary the issue tracker uses), leaves `wayfinder:*` tickets to a human session, and gates
- * anything with an open blocker.
+ * The proposal groups the backlog by the conventional scope in each title (the same scope vocabulary
+ * the issue tracker uses) and leaves `wayfinder:*` tickets alone.
+ *
+ * A blocked issue is left alone as well. Its `blocked-by` edge is the gate, and an open blocker is a
+ * wait rather than missing placement, so the queue neither places nor reports it. When the last
+ * blocker closes the issue becomes ordinary unplaced backlog and the next bootstrap picks it up.
  */
 
 import type { LiveQueueState } from "./live.js";
-import type { QueueEntry, QueueManifest, QueueSequence } from "./manifest.js";
-import { promoteIssue } from "./mutations.js";
+import type { QueueManifest, QueueSequence } from "./manifest.js";
 
 export interface BootstrapParams {
 	live: LiveQueueState;
@@ -19,48 +21,8 @@ export interface BootstrapParams {
 	notes?: string;
 }
 
-export interface BootstrapPromotion {
-	issue: string;
-	/** Sequence the promoted issue joins: the conventional scope of its title. */
-	sequence: string;
-}
-
 export interface BootstrapProposal {
-	gated: Array<QueueEntry>;
-	/** `wayfinder:*` tickets, which are human decision sessions, never agent runs. */
-	human: Array<QueueEntry>;
-	/** Gated issues whose conditions have since resolved. */
-	promotions: Array<BootstrapPromotion>;
 	sequences: Array<QueueSequence>;
-}
-
-/**
- * - Gated issues whose blocking conditions have resolved.
- * - @param params - Live GitHub state and the current manifest.
- * - @returns One promotion per gate that is open, `ready-for-agent`, and has no open blocker.
- * - @remarks This is the other half of the gate dead end: before it, a gate could only ever be
- *   cleared by hand, so `bootstrap` skipped gated entries forever. `wayfinder:*` gates are left
- *   alone - they need a human session, not a sequence.
- */
-export function promotableGates(params: BootstrapParams): Array<BootstrapPromotion> {
-	const promotions: Array<BootstrapPromotion> = [];
-	for (const entry of params.manifest.gated) {
-		const issue = params.live.issues.get(entry.issue);
-		if (issue === undefined || !issue.found || issue.state !== "OPEN") {
-			continue;
-		}
-
-		if (!issue.ready || issue.openBlockers.length > 0 || issue.wayfinder) {
-			continue;
-		}
-
-		promotions.push({
-			issue: entry.issue,
-			sequence: entry.joins ?? batchNameForScope(scopeOf(issue.title)),
-		});
-	}
-
-	return promotions;
 }
 
 const scopePattern = /^[a-z]+\(([^)]+)\):/u;
@@ -98,31 +60,23 @@ function placedIssues(manifest: QueueManifest): ReadonlySet<string> {
 		}
 	}
 
-	for (const entry of [...manifest.gated, ...manifest.human]) {
-		numbers.add(entry.issue);
-	}
-
 	return numbers;
-}
-
-function blockReason(blockers: ReadonlyArray<string>): string {
-	const numbers = blockers.map((blocker) => `#${blocker}`).join(", ");
-	return `blocked by open ${numbers}`;
 }
 
 /**
  * - Proposes queue placements for every unplaced open `ready-for-agent` issue.
  * - @param params - Live GitHub state and the current manifest.
- * - @returns Sequences per conventional scope, plus gate and human entries.
+ * - @returns Sequences per conventional scope.
  * - @remarks Pure and deterministic: ordering is by scope name, then issue number, so the proposal is
  *   stable enough to diff. Scopes that already have a sequence are skipped rather than merged.
+ *   `wayfinder:*` tickets are skipped outright — a decision session is not an agent run and never a
+ *   batch member. A blocked issue is skipped too: an open `blocked-by` edge is a wait, not missing
+ *   placement, so neither this proposal nor `queue check` treats it as unplaced work.
  */
 export function proposeBootstrap(params: BootstrapParams): BootstrapProposal {
 	const placed = placedIssues(params.manifest);
 	const existing = new Set(params.manifest.sequences.map((sequence) => sequence.name));
 	const byScope = new Map<string, Array<string>>();
-	const gated: Array<QueueEntry> = [];
-	const human: Array<QueueEntry> = [];
 
 	for (const ready of params.live.readyIssues) {
 		if (placed.has(ready.number)) {
@@ -131,21 +85,14 @@ export function proposeBootstrap(params: BootstrapParams): BootstrapProposal {
 
 		const issue = params.live.issues.get(ready.number);
 		if (issue?.wayfinder === true) {
-			human.push({
-				issue: ready.number,
-				reason: "wayfinder ticket — human decision session",
-			});
 			continue;
 		}
 
-		const blockers = issue?.openBlockers ?? [];
-		if (blockers.length > 0) {
-			gated.push({ issue: ready.number, reason: blockReason(blockers) });
+		if ((issue?.openBlockers ?? []).length > 0) {
 			continue;
 		}
 
-		const scope = scopeOf(ready.title);
-		const name = batchNameForScope(scope);
+		const name = batchNameForScope(scopeOf(ready.title));
 		if (existing.has(name)) {
 			continue;
 		}
@@ -163,7 +110,7 @@ export function proposeBootstrap(params: BootstrapParams): BootstrapProposal {
 			notes: params.notes ?? "bootstrap proposal",
 		}));
 
-	return { gated, human, promotions: promotableGates(params), sequences };
+	return { sequences };
 }
 
 /** Merges a proposal into the manifest — the write behind `queue bootstrap --apply`. */
@@ -171,17 +118,8 @@ export function applyBootstrap(
 	manifest: QueueManifest,
 	proposal: BootstrapProposal,
 ): QueueManifest {
-	const merged: QueueManifest = {
+	return {
 		...manifest,
-		gated: [...manifest.gated, ...proposal.gated],
-		human: [...manifest.human, ...proposal.human],
 		sequences: [...manifest.sequences, ...proposal.sequences],
 	};
-
-	let next = merged;
-	for (const promotion of proposal.promotions) {
-		next = promoteIssue(next, promotion);
-	}
-
-	return next;
 }

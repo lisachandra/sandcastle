@@ -35,15 +35,6 @@ export interface QueueSequenceView {
 export interface QueueView {
 	closed: Array<{ issue: string; where: string }>;
 	drift: Array<string>;
-	gated: Array<{
-		issue: string;
-		/** Batch the issue joins once its gate clears. */
-		joins: string | undefined;
-		promotable: boolean;
-		reason: string;
-		state: undefined | LiveIssue["state"];
-	}>;
-	human: Array<{ issue: string; reason: string; state: undefined | LiveIssue["state"] }>;
 	missing: Array<{ issue: string; where: string }>;
 	rules: QueueManifest["serialized"];
 	sequences: Array<QueueSequenceView>;
@@ -67,20 +58,19 @@ function viewFor(live: LiveQueueState, number: string): QueueIssueView {
 }
 
 /**
- * Computes the live queue view: per-sequence READY/GATED with reasons, gated entries with promotion
- * status, and every drift case the freshness pass used to do by hand (unplaced ready issues,
- * closed-but-listed, referenced-but-missing).
+ * Computes the live queue view: per-sequence READY/GATED with reasons, plus every drift case the
+ * freshness pass used to do by hand (unplaced ready issues, closed-but-listed,
+ * referenced-but-missing).
  *
  * @param manifest - The queue manifest.
  * @param live - Fresh GitHub state for the referenced numbers plus the ready backlog.
  * @param options - `gates` maps a `after` integration to the reason it is not satisfied yet (from
- *   {@link unmetIntegrationGates}); `strictGates` turns promotable gates into drift, so a stale
- *   gate fails a check instead of only printing a hint.
+ *   {@link unmetIntegrationGates}).
  */
 export function computeQueueView(
 	manifest: QueueManifest,
 	live: LiveQueueState,
-	options: { gates?: ReadonlyMap<string, string>; strictGates?: boolean } = {},
+	options: { gates?: ReadonlyMap<string, string> } = {},
 ): QueueView {
 	const sequences: Array<QueueSequenceView> = manifest.sequences.map((sequence) => {
 		const issues = sequence.issues.map((number) => viewFor(live, number));
@@ -137,28 +127,6 @@ export function computeQueueView(
 		};
 	});
 
-	const gated = manifest.gated.map((entry) => {
-		const issue = live.issues.get(entry.issue);
-		const promotable =
-			issue !== undefined &&
-			issue.found &&
-			issue.state === "OPEN" &&
-			issue.ready &&
-			issue.openBlockers.length === 0;
-		return {
-			issue: entry.issue,
-			joins: entry.joins,
-			promotable,
-			reason: entry.reason,
-			state: issue?.state,
-		};
-	});
-
-	const human = manifest.human.map((entry) => {
-		const issue = live.issues.get(entry.issue);
-		return { issue: entry.issue, reason: entry.reason, state: issue?.state };
-	});
-
 	const closed: Array<{ issue: string; where: string }> = [];
 	const missing: Array<{ issue: string; where: string }> = [];
 	const unscanned: Array<{ issue: string; where: string }> = [];
@@ -186,14 +154,12 @@ export function computeQueueView(
 		}
 	}
 
-	for (const entry of manifest.gated) {
-		inspectPlacement(entry.issue, "gated", true);
-	}
-
-	for (const entry of manifest.human) {
-		inspectPlacement(entry.issue, "human", false);
-	}
-
+	/*
+	 * A blocked issue is not unplaced work, it is work that cannot start yet: its blocker is the same
+	 * wait the manifest used to park in a `gated` bucket, and keeping it out of `unplaced` is what
+	 * lets GitHub be the only place that wait is recorded. Once the last blocker closes it becomes
+	 * ordinary unplaced drift, so the wait has an end that somebody notices.
+	 */
 	const referenced = referencedIssues(manifest);
 	const unplaced = live.readyIssues.filter((ready) => {
 		const issue = live.issues.get(ready.number);
@@ -201,7 +167,11 @@ export function computeQueueView(
 			return false;
 		}
 
-		return !referenced.has(ready.number);
+		if (referenced.has(ready.number)) {
+			return false;
+		}
+
+		return (issue?.openBlockers ?? []).length === 0;
 	});
 
 	const drift: Array<string> = [];
@@ -261,19 +231,9 @@ export function computeQueueView(
 		);
 	}
 
-	if (options.strictGates === true) {
-		for (const entry of gated) {
-			if (entry.promotable) {
-				drift.push(`#${entry.issue} is gated but promotable — promote it or re-gate it`);
-			}
-		}
-	}
-
 	return {
 		closed,
 		drift,
-		gated,
-		human,
 		missing,
 		rules: manifest.serialized,
 		sequences,
@@ -339,33 +299,6 @@ export function renderQueueText(view: QueueView): string {
 		}
 
 		lines.push(...ruleLines);
-	}
-
-	if (view.gated.length > 0) {
-		const gatedLines: Array<string> = ["", "  Gated:"];
-		for (const entry of view.gated) {
-			const joins = entry.joins === undefined ? "" : ` (joins ${entry.joins})`;
-			gatedLines.push(`    #${entry.issue}${joins} — ${entry.reason}`);
-		}
-
-		const promotable = view.gated.filter((entry) => entry.promotable);
-		if (promotable.length > 0) {
-			gatedLines.push("", "  Promotable now (gated, conditions resolved):");
-			for (const entry of promotable) {
-				gatedLines.push(`    #${entry.issue} — open, ready-for-agent, no open blockers`);
-			}
-		}
-
-		lines.push(...gatedLines);
-	}
-
-	if (view.human.length > 0) {
-		const humanLines: Array<string> = ["", "  Human (never queued):"];
-		for (const entry of view.human) {
-			humanLines.push(`    #${entry.issue} (${entry.state ?? "?"}) — ${entry.reason}`);
-		}
-
-		lines.push(...humanLines);
 	}
 
 	if (view.unscanned.length > 0) {

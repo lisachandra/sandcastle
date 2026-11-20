@@ -22,8 +22,6 @@ function manifestPath(name: string): string {
 
 function sample(): QueueManifest {
 	return {
-		gated: [{ issue: "30", reason: "needs a design decision" }],
-		human: [{ issue: "40", reason: "human decision session" }],
 		sequences: [
 			{
 				issues: ["10", "11", "12"],
@@ -33,19 +31,17 @@ function sample(): QueueManifest {
 		],
 		serialized: [{ issues: ["11", "12"], name: "R1", reason: "same file" }],
 		updatedAt: "2026-01-01T00:00:00.000Z",
-		version: 2,
+		version: 3,
 	};
 }
 
 describe("queue manifest", () => {
-	test("emptyQueueManifest returns a blank v1 manifest", () => {
+	test("emptyQueueManifest returns a blank current-version manifest", () => {
 		assert.deepEqual(emptyQueueManifest(), {
-			gated: [],
-			human: [],
 			sequences: [],
 			serialized: [],
 			updatedAt: "",
-			version: 2,
+			version: 3,
 		});
 	});
 
@@ -53,7 +49,6 @@ describe("queue manifest", () => {
 		const path = manifestPath("labels.json");
 		const manifest: QueueManifest = {
 			...emptyQueueManifest(),
-			gated: [{ issue: "30", joins: "V", reason: "needs the Studio Sound instance" }],
 			sequences: [
 				{
 					after: "audio-seam-work",
@@ -65,13 +60,12 @@ describe("queue manifest", () => {
 				},
 			],
 			updatedAt: "2026-01-01T00:00:00.000Z",
-			version: 2,
+			version: 3,
 		};
 		writeQueueManifest(manifest, path);
 
 		const read = readQueueManifest(path);
 		assert.deepEqual(read.sequences, manifest.sequences);
-		assert.deepEqual(read.gated, manifest.gated);
 	});
 
 	test("a role key must be a numeric issue number", () => {
@@ -105,10 +99,8 @@ describe("queue manifest", () => {
 		assert.ok(existsSync(path));
 
 		const read = readQueueManifest(path);
-		assert.equal(read.version, 2);
+		assert.equal(read.version, 3);
 		assert.equal(read.updatedAt !== "", true);
-		assert.deepEqual(read.gated, sample().gated);
-		assert.deepEqual(read.human, sample().human);
 		assert.deepEqual(read.sequences, sample().sequences);
 		assert.deepEqual(read.serialized, sample().serialized);
 	});
@@ -138,24 +130,27 @@ describe("queue manifest", () => {
 		const path = manifestPath("invalid.json");
 		writeFileSync(
 			path,
-			JSON.stringify({ ...sample(), gated: [{ issue: "1", reason: "" }] }),
+			JSON.stringify({
+				...sample(),
+				sequences: [{ issues: ["10"], name: "U2", roles: { ten: "" } }],
+			}),
 			"utf-8",
 		);
 
 		assert.throws(() => {
 			readQueueManifest(path);
-		}, /is invalid: gated\.0\.reason/u);
+		}, /is invalid: sequences\.0\.roles\.ten/u);
 	});
 
 	test("readQueueManifest translates a version 1 manifest instead of refusing it", () => {
 		/*
 		 * The manifest resolves against the primary checkout, so a worktree built before the migration
-		 * reads the shared v2 file with older code. The read has to translate, or `queue list` and
+		 * reads the shared file with older code. The read has to translate, or `queue list` and
 		 * `queue check` fail in exactly the worktrees that need them most.
 		 */
 		const path = manifestPath("v1.json");
 		const raw = {
-			gated: [{ issue: "30", joins: "V", reason: "needs the Studio Sound instance" }],
+			gated: [],
 			human: [],
 			sequences: [
 				{
@@ -172,14 +167,10 @@ describe("queue manifest", () => {
 
 		const read = readQueueManifest(path);
 
-		assert.equal(read.version, 2);
+		assert.equal(read.version, 3);
 		// `mergeName` becomes the batch name, and `afterMerge` becomes `after`.
 		assert.deepEqual(read.sequences, [
 			{ after: "audio-seam-work", issues: ["10", "11"], name: "audio-work" },
-		]);
-		// `joins` naming a v1 short code is remapped too, or the gate would point at nothing.
-		assert.deepEqual(read.gated, [
-			{ issue: "30", joins: "V", reason: "needs the Studio Sound instance" },
 		]);
 	});
 
@@ -241,36 +232,74 @@ describe("queue manifest", () => {
 			"utf-8",
 		);
 
-		// Two v1 batches naming one integration is a fold, and v2 requires unique batch names.
+		// Two v1 batches naming one integration is a fold, and the schema requires unique batch names.
 		assert.deepEqual(readQueueManifest(path).sequences, [
 			{ issues: ["10", "11"], name: "audio-work" },
 		]);
 	});
 
-	test("referencedIssues collects every number from all sections without duplicates", () => {
-		const numbers = referencedIssues(sample());
-		assert.deepEqual([...numbers].sort(), ["10", "11", "12", "30", "40"]);
+	test("a version 2 manifest with empty buckets reads as the current version", () => {
+		const path = manifestPath("v2-empty.json");
+		writeFileSync(
+			path,
+			JSON.stringify({
+				gated: [],
+				human: [],
+				sequences: [{ issues: ["10"], name: "audio-work" }],
+				serialized: [],
+				updatedAt: "2026-01-01T00:00:00.000Z",
+				version: 2,
+			}),
+			"utf-8",
+		);
+
+		const read = readQueueManifest(path);
+		assert.equal(read.version, 3);
+		assert.deepEqual(read.sequences, [{ issues: ["10"], name: "audio-work" }]);
 	});
 
-	test("locateIssue finds sequence placement with position, buckets, or nothing", () => {
+	test("a version 2 manifest that parks entries is refused by number", () => {
+		const path = manifestPath("v2-parked.json");
+		writeFileSync(
+			path,
+			JSON.stringify({
+				gated: [{ issue: "30", joins: "V", reason: "needs the Studio Sound instance" }],
+				human: [{ issue: "40", reason: "human decision session" }],
+				sequences: [],
+				serialized: [],
+				updatedAt: "2026-01-01T00:00:00.000Z",
+				version: 2,
+			}),
+			"utf-8",
+		);
+
+		/*
+		 * There is nowhere for these to go automatically: the blocker edge and the label live on
+		 * GitHub, and picking a batch for them is exactly the placement the queue exists to make
+		 * explicit. The refusal names both numbers and the command that places one.
+		 */
+		assert.throws(() => {
+			readQueueManifest(path);
+		}, /version 2 and parks #30, #40.*queue add --issue <n> --sequence <batch>/u);
+	});
+
+	test("referencedIssues collects every number from all sections without duplicates", () => {
+		const numbers = referencedIssues(sample());
+		assert.deepEqual([...numbers].sort(), ["10", "11", "12"]);
+	});
+
+	test("locateIssue finds sequence placement with position, or nothing", () => {
 		const manifest = sample();
 		assert.deepEqual(locateIssue(manifest, "10"), {
 			index: 0,
 			kind: "sequence",
 			name: "U2",
 		});
-		assert.deepEqual(locateIssue(manifest, "30"), { kind: "gated" });
-		assert.deepEqual(locateIssue(manifest, "40"), { kind: "human" });
-		assert.equal(locateIssue(manifest, "99"), undefined);
+		assert.equal(locateIssue(manifest, "30"), undefined);
 	});
 
 	test("describePlacement renders human-readable placements", () => {
 		const manifest = sample();
-		assert.equal(describePlacement(locateIssue(manifest, "30") ?? { kind: "gated" }), "gated");
-		assert.equal(describePlacement(locateIssue(manifest, "40") ?? { kind: "human" }), "human");
-		assert.equal(
-			describePlacement(locateIssue(manifest, "11") ?? { kind: "human" }),
-			'batch "U2" (position 2)',
-		);
+		assert.equal(describePlacement(locateIssue(manifest, "11")!), 'batch "U2" (position 2)');
 	});
 });

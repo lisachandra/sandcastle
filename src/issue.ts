@@ -120,10 +120,10 @@ function loadIssueContext(issueNumber: string): {
 /**
  * - Batch name an issue currently belongs to, when it is a member of one.
  * - @param issueNumber - Issue number.
- * - @returns The batch name, or `undefined` when the issue is gated, human, or unplaced.
+ * - @returns The batch name, or `undefined` when the issue is unplaced.
  * - @remarks The review prompt names this batch so a follow-up that continues the work joins it
- *   instead of being parked behind a gate. A repository without a manifest, or an issue whose
- *   placement cannot be read, reports `undefined` and the prompt stays batch-agnostic.
+ *   instead of being left unplaced. A repository without a manifest, or an issue whose placement
+ *   cannot be read, reports `undefined` and the prompt stays batch-agnostic.
  */
 function queueBatchForIssue(issueNumber: string): string | undefined {
 	try {

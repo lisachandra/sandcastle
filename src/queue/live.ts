@@ -163,50 +163,80 @@ export function fetchLiveQueueState(params: FetchLiveQueueStateParams): LiveQueu
 		}
 	}
 
-	const referenced = [...params.numbers].filter((number) => issues.has(number));
+	/*
+	 * Blocker edges are fetched for the ready backlog as well as the referenced numbers: an unplaced
+	 * `ready-for-agent` issue an open issue blocks is waiting, not missing from the queue, and the view
+	 * can only tell those apart with the edge in hand.
+	 */
+	const referenced = [
+		...new Set([...params.numbers, ...readyIssues.map((ready) => ready.number)]),
+	].filter((number) => issues.has(number));
 	if (referenced.length > 0) {
 		const repoIdentifiers = resolveRepositoryIdentifiers(gh);
-		const query = buildBlockedByQuery(repoIdentifiers.owner, repoIdentifiers.name, referenced);
-		let graphqlPayload: unknown;
-		try {
-			graphqlPayload = JSON.parse(graphql(query)) as unknown;
-		} catch (err) {
-			throw new Error(`Could not fetch blocked-by edges via gh graphql: ${String(err)}`);
-		}
-
-		const parsedGraphql = graphqlResponseSchema.safeParse(graphqlPayload);
-		if (!parsedGraphql.success) {
-			throw new Error(
-				`gh graphql returned an unexpected payload: ${parsedGraphql.error.message}`,
-			);
-		}
-
-		const repository = parsedGraphql.data.data?.repository;
-		for (const number of referenced) {
-			const node =
-				repository === undefined || repository === null
-					? undefined
-					: repository[`i${number}`];
-			const parsedNode = issueNodeSchema.safeParse(node);
-			if (!parsedNode.success || parsedNode.data === undefined || parsedNode.data === null) {
-				continue;
+		/*
+		 * One aliased field per issue, so the batch is capped: the ready backlog is now part of this
+		 * fetch, and a repository with hundreds of takeable issues would otherwise build a query the
+		 * API refuses outright.
+		 */
+		for (const batch of chunks(referenced, blockedByBatchSize)) {
+			const query = buildBlockedByQuery(repoIdentifiers.owner, repoIdentifiers.name, batch);
+			let graphqlPayload: unknown;
+			try {
+				graphqlPayload = JSON.parse(graphql(query)) as unknown;
+			} catch (err) {
+				throw new Error(`Could not fetch blocked-by edges via gh graphql: ${String(err)}`);
 			}
 
-			const issue = issues.get(number);
-			if (issue === undefined) {
-				continue;
+			const parsedGraphql = graphqlResponseSchema.safeParse(graphqlPayload);
+			if (!parsedGraphql.success) {
+				throw new Error(
+					`gh graphql returned an unexpected payload: ${parsedGraphql.error.message}`,
+				);
 			}
 
-			const blocked = parsedNode.data.blockedBy?.nodes ?? [];
-			issue.openBlockers = blocked
-				.filter((edge) => edge?.state.toUpperCase() === "OPEN")
-				.map((edge) => String(edge?.number ?? ""));
-			// The GraphQL state is authoritative for referenced issues.
-			issue.state = parsedNode.data.state.toUpperCase() === "CLOSED" ? "CLOSED" : "OPEN";
+			const repository = parsedGraphql.data.data?.repository;
+			for (const number of batch) {
+				const node =
+					repository === undefined || repository === null
+						? undefined
+						: repository[`i${number}`];
+				const parsedNode = issueNodeSchema.safeParse(node);
+				if (
+					!parsedNode.success ||
+					parsedNode.data === undefined ||
+					parsedNode.data === null
+				) {
+					continue;
+				}
+
+				const issue = issues.get(number);
+				if (issue === undefined) {
+					continue;
+				}
+
+				const blocked = parsedNode.data.blockedBy?.nodes ?? [];
+				issue.openBlockers = blocked
+					.filter((edge) => edge?.state.toUpperCase() === "OPEN")
+					.map((edge) => String(edge?.number ?? ""));
+				// The GraphQL state is authoritative for referenced issues.
+				issue.state = parsedNode.data.state.toUpperCase() === "CLOSED" ? "CLOSED" : "OPEN";
+			}
 		}
 	}
 
 	return { issues, readyIssues, truncated };
+}
+
+/** Aliased issue fields per GraphQL request; high enough to stay one call for a normal repo. */
+const blockedByBatchSize = 100;
+
+function chunks<T>(items: ReadonlyArray<T>, size: number): Array<ReadonlyArray<T>> {
+	const result: Array<ReadonlyArray<T>> = [];
+	for (let index = 0; index < items.length; index += size) {
+		result.push(items.slice(index, index + size));
+	}
+
+	return result;
 }
 
 /**

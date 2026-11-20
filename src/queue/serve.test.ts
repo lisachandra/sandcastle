@@ -112,7 +112,7 @@ function bundleDir(): string {
 
 /** Starts a server on a free port and always closes it, even when an assertion throws. */
 async function withServer(
-	options: { staticDir?: string; view: (strictGates: boolean) => QueueView },
+	options: { staticDir?: string; view: () => QueueView },
 	run: (server: QueueServer) => Promise<void>,
 ): Promise<void> {
 	const server = await startQueueServer({ port: 0, repository, ...options });
@@ -125,12 +125,12 @@ async function withServer(
 
 describe("queue serve", () => {
 	test("the page, the graph, and the raw view all come from one view builder", async () => {
-		const strictness: Array<boolean> = [];
+		let calls = 0;
 		await withServer(
 			{
 				staticDir: bundleDir(),
-				view: (strictGates) => {
-					strictness.push(strictGates);
+				view: () => {
+					calls += 1;
 					return queueView();
 				},
 			},
@@ -150,17 +150,13 @@ describe("queue serve", () => {
 				);
 				assert.deepEqual(graph.repository, repository);
 
-				const viewPayload = await fetch(`${server.url}api/queue?strict=1`);
+				const viewPayload = await fetch(`${server.url}api/queue`);
 				const view = (await viewPayload.json()) as QueueView;
 				assert.deepEqual(
 					view.sequences.map((sequence) => sequence.name),
 					["A1"],
 				);
-				assert.deepEqual(
-					strictness,
-					[false, true],
-					"?strict=1 asks the builder for the strict view",
-				);
+				assert.equal(calls, 1, "the page, the graph, and the panel share one view");
 			},
 		);
 	});

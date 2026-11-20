@@ -24,7 +24,7 @@ import type { AgentProfile } from "../config.js";
 import { config, io } from "../runtime.js";
 import { runSequentialIssues } from "../sequential.js";
 import { getLatestReviewMarker, isIssueComplete } from "../state.js";
-import { applyBootstrap, promotableGates, proposeBootstrap } from "./bootstrap.js";
+import { applyBootstrap, proposeBootstrap } from "./bootstrap.js";
 import { inspectChainSequences } from "./chain.js";
 import { sequenceGateNames, unmetIntegrationGates } from "./gates.js";
 import { runQueueLand } from "./land.js";
@@ -32,7 +32,7 @@ import { acquireDispatchLease, type LeaseHandle } from "./lease.js";
 import { fetchLiveQueueState, type LiveQueueState } from "./live.js";
 import { acquireQueueLock, batchLockName, runLockName } from "./lock.js";
 import { type QueueManifest, readQueueManifest, referencedIssues } from "./manifest.js";
-import { clearAfterReferences, deleteSequence, promoteIssue, removeIssue } from "./mutations.js";
+import { clearAfterReferences, deleteSequence, removeIssue } from "./mutations.js";
 import { emitJson, emitText } from "./output.js";
 import { transactQueueManifest } from "./persist.js";
 import { isLaneChild, type PoolHooks, type PoolResult, runParallelPool } from "./pool.js";
@@ -124,35 +124,23 @@ export type QueuePool = (options: CliOptions, hooks?: PoolHooks) => Promise<Pool
 /** Chain-drift seam: production walks member branches with git ancestry, tests inject lines. */
 export type QueueChain = (manifest: QueueManifest) => Array<string>;
 
-/** Fetches the ready backlog, then the blocked-by edges for exactly those issues. */
+/** Fetches the ready backlog and its blocked-by edges in one pass. */
 function loadBacklogLive(): LiveQueueState {
-	const backlog = fetchLiveQueueState({
-		numbers: new Set<string>(),
-		readyLabel: config.labels.readyForAgent,
-	});
 	return fetchLiveQueueState({
-		numbers: new Set(backlog.readyIssues.map((issue) => issue.number)),
+		numbers: new Set<string>(),
 		readyLabel: config.labels.readyForAgent,
 	});
 }
 
 /** Proposes — or with `--apply` writes — queue placements for the open ready backlog. */
 export function runQueueBootstrap(options: CliOptions): void {
-	/*
-	 * Two passes: the first page yields the ready backlog, the second supplies blocked-by edges for
-	 * exactly those numbers, because `fetchLiveQueueState` only fetches edges for the numbers it is
-	 * handed.
-	 */
 	const live = loadBacklogLive();
 	const proposal = proposeBootstrap({ live, manifest: readQueueManifest() });
 	if (options.jsonOut) {
 		emitJson(proposal);
 	}
 
-	emitText(
-		options,
-		`  Proposal: ${proposal.sequences.length} sequence(s), ${proposal.gated.length} gate(s), ${proposal.human.length} human item(s)`,
-	);
+	emitText(options, `  Proposal: ${proposal.sequences.length} sequence(s)`);
 	for (const sequence of proposal.sequences) {
 		emitText(options, `    ${sequence.name}: ${sequence.issues.join(", ")}`);
 	}
@@ -776,7 +764,6 @@ async function runQueueLoop(
 	const seen = new Set<string>();
 	const failures: Array<HandOffFailure> = [];
 	const resume = options.noResume !== true;
-	let promotedGates = false;
 	/** Batch dispatched immediately before the current iteration, if any. */
 	let lastBatch: string | undefined;
 	const maxIssues = options.maxIssues ?? Number.POSITIVE_INFINITY;
@@ -830,7 +817,6 @@ async function runQueueLoop(
 
 		const view = computeQueueView(manifest, live, {
 			gates: unmetIntegrationGates({ names: sequenceGateNames(manifest) }),
-			strictGates: true,
 		});
 
 		/*
@@ -843,17 +829,6 @@ async function runQueueLoop(
 		const chainLines = (chain ?? inspectChainSequences)(manifest);
 		if (chainLines.length > 0) {
 			view.drift.push(...chainLines);
-		}
-
-		/*
-		 * Opt-in, and once per invocation: promoting gates changes what the queue will run unattended,
-		 * and a helper that re-promoted its own output on every iteration would spin.
-		 */
-		if (options.queuePromoteGates === true && !promotedGates) {
-			promotedGates = true;
-			if (promoteGatesOnce(options, live) > 0) {
-				continue;
-			}
 		}
 
 		if (view.drift.length > 0) {
@@ -1040,29 +1015,4 @@ async function runQueueLoop(
 			return { failures, nothingToRun: false };
 		}
 	}
-}
-
-/** Promotes every promotable gate once, returning how many moved. */
-function promoteGatesOnce(options: CliOptions, live: LiveQueueState): number {
-	let promoted = 0;
-	transactQueueManifest(options, (manifest) => {
-		const promotions = promotableGates({ live, manifest });
-		if (promotions.length === 0) {
-			return { next: manifest, summary: "promote gates" };
-		}
-
-		let next = manifest;
-		for (const promotion of promotions) {
-			next = promoteIssue(next, promotion);
-		}
-
-		promoted = promotions.length;
-		return {
-			message: `  ✓ Promoted ${promotions.length} gate(s) into sequences.`,
-			next,
-			summary: `promote ${promotions.length} gate(s)`,
-		};
-	});
-
-	return promoted;
 }
