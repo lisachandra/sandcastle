@@ -10,6 +10,7 @@ registerTestHooks();
 
 function issue(number: string, overrides: Partial<LiveIssue> = {}): LiveIssue {
 	return {
+		doubleState: false,
 		found: true,
 		number,
 		openBlockers: [],
@@ -65,47 +66,163 @@ describe("queue bootstrap proposal", () => {
 			{ issues: ["3", "9"], name: "core-work", notes: "bootstrap proposal" },
 			{ issues: ["12"], name: "sandcastle-work", notes: "bootstrap proposal" },
 		]);
+		assert.deepEqual(proposal.placements, []);
+		assert.deepEqual(proposal.deferrals, []);
 	});
 
-	test("skips placed, wayfinder, and blocked issues", () => {
+	test("places a blocked issue behind its blocker, and skips wayfinder and placed issues", () => {
 		const proposal = proposeBootstrap({
 			live: live(
-				[issue("1", { openBlockers: ["8"] }), issue("2", { wayfinder: true }), issue("3")],
+				[issue("1", { openBlockers: ["4"] }), issue("2", { wayfinder: true }), issue("3")],
 				[
 					{ number: "1", title: "feat(core): blocked" },
 					{ number: "2", title: "wayfinder(sandcastle): decide" },
 					{ number: "3", title: "feat(core): placed already" },
 				],
 			),
-			manifest: manifest({ sequences: [{ issues: ["3"], name: "core" }] }),
+			manifest: manifest({ sequences: [{ issues: ["3", "4"], name: "core" }] }),
 		});
 
-		/*
-		 * A blocked issue is quiet here because its edge is the gate: `queue check` excludes it from
-		 * unplaced drift for the same reason, so leaving it out keeps the two views agreeing.
-		 */
+		assert.deepEqual(proposal.placements, [{ blockers: ["4"], issue: "1", sequence: "core" }]);
+		assert.deepEqual(proposal.deferrals, []);
 		assert.deepEqual(proposal.sequences, []);
 	});
 
-	test("a scope that already has a batch is not merged into", () => {
+	test("places a blocked issue behind a blocker the same proposal is batching", () => {
 		const proposal = proposeBootstrap({
-			live: live([issue("4")], [{ number: "4", title: "feat(core): four" }]),
-			manifest: manifest({ sequences: [{ issues: ["1"], name: "core-work" }] }),
+			live: live(
+				[issue("1", { openBlockers: ["2"] }), issue("2")],
+				[
+					{ number: "1", title: "feat(core): blocked" },
+					{ number: "2", title: "feat(core): the blocker" },
+				],
+			),
+			manifest: manifest(),
 		});
 
-		assert.deepEqual(proposal.sequences, []);
+		// The blocker has no blockers of its own, so it joins the scope batch; the blocked issue follows it.
+		assert.deepEqual(proposal.sequences, [
+			{ issues: ["2"], name: "core-work", notes: "bootstrap proposal" },
+		]);
+		assert.deepEqual(proposal.placements, [
+			{ blockers: ["2"], issue: "1", sequence: "core-work" },
+		]);
+		assert.deepEqual(proposal.deferrals, []);
 	});
 
-	test("applyBootstrap appends the proposed sequences without disturbing existing ones", () => {
+	test("nests a blocked chain blocker-first", () => {
+		const proposal = proposeBootstrap({
+			live: live(
+				[
+					issue("1", { openBlockers: ["2"] }),
+					issue("2", { openBlockers: ["3"] }),
+					issue("3"),
+				],
+				[
+					{ number: "1", title: "feat(core): third" },
+					{ number: "2", title: "feat(core): second" },
+					{ number: "3", title: "feat(core): first" },
+				],
+			),
+			manifest: manifest(),
+		});
+
+		assert.deepEqual(
+			proposal.placements.map((placement) => placement.issue),
+			["2", "1"],
+			"post-order, so each append lands behind the member that justifies it",
+		);
+	});
+
+	test("defers an issue whose blockers span more than one batch", () => {
+		const proposal = proposeBootstrap({
+			live: live(
+				[issue("9", { openBlockers: ["1", "2"] })],
+				[{ number: "9", title: "feat(core): split blocker" }],
+			),
+			manifest: manifest({
+				sequences: [
+					{ issues: ["1"], name: "core" },
+					{ issues: ["2"], name: "ui" },
+				],
+			}),
+		});
+
+		assert.deepEqual(proposal.placements, []);
+		assert.deepEqual(proposal.deferrals, [
+			{
+				issue: "9",
+				reason: 'its blockers span "core", "ui" — position cannot satisfy an edge across batches',
+			},
+		]);
+	});
+
+	test("defers an issue whose blocker owns no batch", () => {
+		/*
+		 * The blocker is open but carries no `ready-for-agent` label, so it is neither in the ready
+		 * backlog nor in a batch: there is nothing to position the issue behind.
+		 */
+		const proposal = proposeBootstrap({
+			live: live(
+				[issue("8", { ready: false }), issue("9", { openBlockers: ["8"] })],
+				[{ number: "9", title: "feat(core): blocked" }],
+			),
+			manifest: manifest(),
+		});
+
+		assert.deepEqual(proposal.placements, []);
+		assert.deepEqual(proposal.deferrals, [
+			{
+				issue: "9",
+				reason: "#8 blocks it but has no batch of its own — place or unblock #8 first",
+			},
+		]);
+	});
+
+	test("defers a blocked-by cycle instead of recursing", () => {
+		const proposal = proposeBootstrap({
+			live: live(
+				[issue("5", { openBlockers: ["6"] }), issue("6", { openBlockers: ["5"] })],
+				[
+					{ number: "5", title: "feat(core): five" },
+					{ number: "6", title: "feat(core): six" },
+				],
+			),
+			manifest: manifest(),
+		});
+
+		assert.deepEqual(proposal.placements, []);
+		assert.deepEqual(
+			proposal.deferrals.map((deferral) => [deferral.issue, deferral.reason]),
+			[
+				["5", "it is part of a blocked-by cycle"],
+				["6", "it is part of a blocked-by cycle"],
+			],
+		);
+	});
+
+	test("applyBootstrap merges sequences, then appends each placement to its batch", () => {
 		const start = manifest({ sequences: [{ issues: ["1"], name: "core" }] });
 		const next = applyBootstrap(start, {
+			deferrals: [],
+			placements: [{ blockers: ["1"], issue: "7", sequence: "core" }],
 			sequences: [{ issues: ["5"], name: "sandcastle-work" }],
 		});
 
 		assert.deepEqual(next.sequences, [
-			{ issues: ["1"], name: "core" },
+			{ issues: ["1", "7"], name: "core" },
 			{ issues: ["5"], name: "sandcastle-work" },
 		]);
 		assert.equal(next.updatedAt, start.updatedAt);
+	});
+
+	test("applyBootstrap can place into a batch the same proposal creates", () => {
+		const next = applyBootstrap(manifest(), {
+			deferrals: [],
+			placements: [{ blockers: ["2"], issue: "1", sequence: "core-work" }],
+			sequences: [{ issues: ["2"], name: "core-work" }],
+		});
+
+		assert.deepEqual(next.sequences, [{ issues: ["2", "1"], name: "core-work" }]);
 	});
 });

@@ -15,6 +15,8 @@ import type { GhRunner } from "../issue-metadata.js";
 import { io, repoRoot } from "../runtime.js";
 
 export interface LiveIssue {
+	/** True when the issue carries the `ready-for-human` label as well as `ready-for-agent`. */
+	doubleState: boolean;
 	found: boolean;
 	number: string;
 	/** Numbers of blockers whose issue is still OPEN. */
@@ -104,6 +106,11 @@ export interface FetchLiveQueueStateParams {
 	/** Subcommand seam for `gh` shell commands (`gh issue list`, `gh repo view`). */
 	gh?: GhRunner;
 	graphql?: (query: string) => string;
+	/**
+	 * Label that marks an issue as human work, used only to reject a double-labelled issue. It is
+	 * never a placement: human work lives on GitHub, not in the manifest.
+	 */
+	humanLabel?: string;
 	numbers: ReadonlySet<string>;
 	readyLabel: string;
 }
@@ -148,6 +155,7 @@ export function fetchLiveQueueState(params: FetchLiveQueueStateParams): LiveQueu
 		const number = String(raw.number);
 		const labelNames = raw.labels;
 		const live: LiveIssue = {
+			doubleState: params.humanLabel !== undefined && labelNames.includes(params.humanLabel),
 			found: true,
 			number,
 			openBlockers: [],

@@ -51,6 +51,7 @@ export interface FakeLive {
 /** A full {@link LiveIssue} with the given overrides, defaulting to an open, ready issue. */
 function liveIssue(number: string, overrides: Partial<LiveIssue> = {}): LiveIssue {
 	return {
+		doubleState: false,
 		found: true,
 		number,
 		openBlockers: [],

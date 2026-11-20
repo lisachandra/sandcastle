@@ -43,8 +43,8 @@ const topics = {
 		],
 		notes: [
 			"Groups the unplaced ready-for-agent backlog by the conventional scope in each title.",
-			"A blocked issue is left alone: an open blocked-by edge is a wait, not missing placement.",
-			"wayfinder:* tickets and blocked issues are left unplaced; the next run picks them up.",
+			"A blocked issue is appended to the batch its blockers belong to, so position satisfies the edge.",
+			"wayfinder:* tickets and issues whose blockers span batches are left unplaced and reported.",
 			"Scopes that already have a sequence are skipped rather than merged.",
 		],
 		usage: ["pnpm sandcastle queue bootstrap [--apply] [--dry-run]"],

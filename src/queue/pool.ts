@@ -567,6 +567,7 @@ export async function runParallelPool(
 
 			const manifest = readQueueManifest();
 			const live = fetchLiveQueueState({
+				humanLabel: config.labels.readyForHuman,
 				numbers: referencedIssues(manifest),
 				readyLabel: config.labels.readyForAgent,
 			});

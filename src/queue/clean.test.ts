@@ -40,6 +40,7 @@ const off: CleanSelections = {
 
 function issue(number: string, overrides: Partial<LiveIssue> = {}): LiveIssue {
 	return {
+		doubleState: false,
 		found: true,
 		number,
 		openBlockers: [],

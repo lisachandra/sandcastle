@@ -10,6 +10,7 @@ registerTestHooks();
 
 function issue(number: string, overrides: Partial<LiveIssue> = {}): LiveIssue {
 	return {
+		doubleState: false,
 		found: true,
 		number,
 		openBlockers: [],
@@ -127,6 +128,28 @@ describe("queue view computation", () => {
 		});
 		assert.deepEqual(computeQueueView(manifest(), unblocked).drift, [
 			"#5 is open and ready-for-agent but not placed in the queue",
+		]);
+	});
+
+	test("an issue carrying both state labels is drift, reported once", () => {
+		/*
+		 * The queue never places human work, but `ready-for-agent` is the dispatcher's pickup signal and
+		 * it stops being trustworthy when `ready-for-human` contradicts it. Reporting the double state is
+		 * the one place the human label reaches the queue at all — and the issue is kept out of `unplaced`
+		 * so the contradiction is not also reported as ordinary backlog.
+		 */
+		const state = withBacklog(
+			live(issue("5", { doubleState: true }), issue("6")),
+			{ number: "5", title: "Five" },
+			{ number: "6", title: "Six" },
+		);
+
+		const view = computeQueueView(manifest(), state);
+
+		assert.deepEqual(view.unplaced, [{ number: "6", title: "Six" }]);
+		assert.deepEqual(view.drift, [
+			"#6 is open and ready-for-agent but not placed in the queue",
+			"#5 carries both ready-for-agent and ready-for-human — pick one state label",
 		]);
 	});
 

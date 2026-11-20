@@ -92,7 +92,8 @@ pnpm sandcastle queue rule --name R1 --issues 41,42 --reason "same file"
 because its `blocked-by` edge lives on GitHub and position inside the batch satisfies an edge whose
 blocker is an earlier member. Human-only work never joins a batch: file it `ready-for-human` and leave
 it unplaced. A `queue check` that reports drift means the manifest and GitHub disagree — an unplaced
-`ready-for-agent` issue, a closed issue still in a batch — and it must be clean before firing.
+`ready-for-agent` issue, a closed issue still in a batch, an issue carrying both state labels — and it
+must be clean before firing.
 
 ### Gates
 

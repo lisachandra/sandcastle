@@ -463,6 +463,7 @@ function reportPullRequest(options: CliOptions, target: LandTarget, run: LandDep
 export function finishLand(options: CliOptions, target: LandTarget, run: LandDeps["run"]): void {
 	void run;
 	const live = fetchLiveQueueState({
+		humanLabel: config.labels.readyForHuman,
 		numbers: new Set(target.issues),
 		readyLabel: config.labels.readyForAgent,
 	});

@@ -29,8 +29,8 @@ Two artifacts matter:
   until its blocker closes; that is GitHub's state, not the manifest's, so nothing has to record it.
   Gates are not drift, and `queue run` passes over them silently.
 - **Drift** — the queue and GitHub disagreeing about reality: a `ready-for-agent` issue in no
-  batch, a batch naming a closed issue, an `after` naming a batch that no longer exists. Fix drift
-  before firing anything.
+  batch, a batch naming a closed issue, an `after` naming a batch that no longer exists, an issue
+  carrying both `ready-for-agent` and `ready-for-human`. Fix drift before firing anything.
 - **Land** — compose a batch's integration (merging members, resolving conflicts, reviewing the
   result) and open its PR. **Merging that PR is the human's act**; sandcastle never merges to the
   base branch.
@@ -119,6 +119,9 @@ Two modes, one per question.
   issue becomes ordinary unplaced backlog the moment its last blocker closes.
 - **Never queue a `wayfinder:*` issue.** A decision session is not an agent run, so it is excluded
   from placement entirely rather than parked.
+- **One state label per issue.** Exactly one of `ready-for-agent`, `ready-for-human`, or
+  `wayfinder:<type>`. An issue carrying two of them is drift, because the dispatcher cannot trust
+  the label it was about to act on.
 
 ## Review follow-ups (the contract that keeps the queue honest)
 

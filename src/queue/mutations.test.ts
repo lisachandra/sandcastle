@@ -24,6 +24,7 @@ function base(): QueueManifest {
 
 function issue(number: string): LiveIssue {
 	return {
+		doubleState: false,
 		found: true,
 		number,
 		openBlockers: [],

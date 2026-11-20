@@ -122,6 +122,12 @@ export interface SandcastleConfig {
 	labels: {
 		/** GitHub issue label that marks an issue as ready for an AFK agent pass. */
 		readyForAgent: string;
+		/**
+		 * GitHub issue label that marks an issue as needing a human instead. Only consulted to
+		 * reject an issue carrying both state labels; human work is never a placement the queue
+		 * stores.
+		 */
+		readyForHuman: string;
 	};
 	/** Per-phase prompt files; repo-relative paths resolve from the repo root. */
 	prompts: Partial<Record<PromptFileKey, string>>;
@@ -279,6 +285,7 @@ export const sandcastleConfigSchema = z
 		labels: z
 			.object({
 				readyForAgent: z.string().optional(),
+				readyForHuman: z.string().optional(),
 			})
 			.optional(),
 		prompts: promptFileSchema,
@@ -355,6 +362,7 @@ const defaultConfig: SandcastleConfig = {
 	issueCommand: "gh issue view {issue}",
 	labels: {
 		readyForAgent: "ready-for-agent",
+		readyForHuman: "ready-for-human",
 	},
 	prompts: {},
 	queue: {
@@ -477,6 +485,7 @@ export function loadConfig(repoRoot: string): ResolvedSandcastleConfig {
 		issueCommand: parsed.issueCommand ?? defaultConfig.issueCommand,
 		labels: {
 			readyForAgent: parsed.labels?.readyForAgent ?? defaultConfig.labels.readyForAgent,
+			readyForHuman: parsed.labels?.readyForHuman ?? defaultConfig.labels.readyForHuman,
 		},
 		prompts: parsed.prompts ?? {},
 		queue: {

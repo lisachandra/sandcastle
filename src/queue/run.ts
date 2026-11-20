@@ -127,6 +127,7 @@ export type QueueChain = (manifest: QueueManifest) => Array<string>;
 /** Fetches the ready backlog and its blocked-by edges in one pass. */
 function loadBacklogLive(): LiveQueueState {
 	return fetchLiveQueueState({
+		humanLabel: config.labels.readyForHuman,
 		numbers: new Set<string>(),
 		readyLabel: config.labels.readyForAgent,
 	});
@@ -140,9 +141,21 @@ export function runQueueBootstrap(options: CliOptions): void {
 		emitJson(proposal);
 	}
 
-	emitText(options, `  Proposal: ${proposal.sequences.length} sequence(s)`);
+	emitText(
+		options,
+		`  Proposal: ${proposal.sequences.length} sequence(s), ${proposal.placements.length} blocked issue(s) placed, ${proposal.deferrals.length} deferred`,
+	);
 	for (const sequence of proposal.sequences) {
 		emitText(options, `    ${sequence.name}: ${sequence.issues.join(", ")}`);
+	}
+
+	for (const placement of proposal.placements) {
+		const blockers = placement.blockers.map((blocker) => `#${blocker}`).join(", ");
+		emitText(options, `    #${placement.issue} → ${placement.sequence} (after ${blockers})`);
+	}
+
+	for (const deferral of proposal.deferrals) {
+		emitText(options, `    #${deferral.issue} left unplaced: ${deferral.reason}`);
 	}
 
 	if (options.queueApply !== true) {
@@ -154,7 +167,7 @@ export function runQueueBootstrap(options: CliOptions): void {
 		// Proposed again inside the lock so a concurrent write cannot be applied against stale state.
 		const applied = proposeBootstrap({ live, manifest });
 		return {
-			message: `  ✓ Applied bootstrap: ${applied.sequences.length} sequence(s)`,
+			message: `  ✓ Applied bootstrap: ${applied.sequences.length} sequence(s), ${applied.placements.length} blocked issue(s) placed`,
 			next: applyBootstrap(manifest, applied),
 			summary: "bootstrap the queue",
 		};
@@ -795,6 +808,7 @@ async function runQueueLoop(
 
 		const manifest = readQueueManifest();
 		const live = fetchLiveQueueState({
+			humanLabel: config.labels.readyForHuman,
 			numbers: referencedIssues(manifest),
 			readyLabel: config.labels.readyForAgent,
 		});

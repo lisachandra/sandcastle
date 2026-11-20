@@ -121,6 +121,7 @@ export function createQueueContext(options: CliOptions): QueueContext {
 		exit: (code) => io.exit(code),
 		fetchLive: (manifest) =>
 			fetchLiveQueueState({
+				humanLabel: config.labels.readyForHuman,
 				numbers: referencedIssues(manifest),
 				readyLabel: config.labels.readyForAgent,
 			}),

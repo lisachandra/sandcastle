@@ -355,6 +355,7 @@ export function runQueueClean(options: CliOptions): void {
 	const manifest = readQueueManifest();
 	assertBatchExists(manifest, selections.batch);
 	const live = fetchLiveQueueState({
+		humanLabel: config.labels.readyForHuman,
 		numbers: referencedIssues(manifest),
 		readyLabel: config.labels.readyForAgent,
 	});

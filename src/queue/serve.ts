@@ -49,6 +49,7 @@ const contentTypes: Record<string, string> = {
 export function liveQueueView(): QueueView {
 	const manifest = readQueueManifest();
 	const live = fetchLiveQueueState({
+		humanLabel: config.labels.readyForHuman,
 		numbers: referencedIssues(manifest),
 		readyLabel: config.labels.readyForAgent,
 	});

@@ -17,6 +17,7 @@ const repository = { name: "rbxts", owner: "lisachandra" };
 
 function issue(number: string): LiveIssue {
 	return {
+		doubleState: false,
 		found: true,
 		number,
 		openBlockers: [],

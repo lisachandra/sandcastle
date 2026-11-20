@@ -160,10 +160,27 @@ export function computeQueueView(
 	 * lets GitHub be the only place that wait is recorded. Once the last blocker closes it becomes
 	 * ordinary unplaced drift, so the wait has an end that somebody notices.
 	 */
+	/*
+	 * `ready-for-agent` is the dispatcher's only pickup signal, so it is only believable while no
+	 * other state label contradicts it. A wayfinder ticket is already excluded from `unplaced` above,
+	 * and a double-labelled issue is excluded here so it is reported once, as the contradiction it is,
+	 * rather than as ordinary backlog plus a second line. This is the one place the queue looks at the
+	 * human label at all, and it never places anything — it declines to trust the label it was about
+	 * to act on.
+	 */
+	const doubleState = [...live.issues.values()].filter(
+		(issue) => issue.found && issue.ready && issue.doubleState,
+	);
+	const contradicted = new Set(doubleState.map((issue) => issue.number));
+
 	const referenced = referencedIssues(manifest);
 	const unplaced = live.readyIssues.filter((ready) => {
 		const issue = live.issues.get(ready.number);
 		if (issue?.wayfinder === true) {
+			return false;
+		}
+
+		if (contradicted.has(ready.number)) {
 			return false;
 		}
 
@@ -177,6 +194,12 @@ export function computeQueueView(
 	const drift: Array<string> = [];
 	for (const item of unplaced) {
 		drift.push(`#${item.number} is open and ready-for-agent but not placed in the queue`);
+	}
+
+	for (const issue of doubleState) {
+		drift.push(
+			`#${issue.number} carries both ready-for-agent and ready-for-human — pick one state label`,
+		);
 	}
 
 	for (const item of closed) {
