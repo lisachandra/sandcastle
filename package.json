@@ -68,9 +68,9 @@
 		"web:dev": "vite --config web/vite.config.ts"
 	},
 	"dependencies": {
-		"@ai-hero/sandcastle": "0.10.0",
-		"jiti": "2.6.1",
-		"zod": "4.4.3"
+		"@ai-hero/sandcastle": "0.14.1",
+		"jiti": "2.7.0",
+		"zod": "4.6.7"
 	},
 	"devDependencies": {
 		"@changesets/changelog-github": "0.6.0",
