@@ -241,9 +241,9 @@ this directory, so every repo linking its `.agents` here reads the same file.
 
 - `pnpm sandcastle queue <subcommand> --help` — per-command usage, flags, exit codes
   (`src/help.ts` holds the topics).
-- `packages/sandcastle/README.md` — the runner itself: phases, worktrees, integrations.
+- `README.md` — the runner itself: phases, worktrees, integrations.
 - `src/queue/` — the implementation, module by module: `manifest.ts` (schema and version gate),
   `migrate.ts` (the v1 → v2 translation), `gates.ts` (gate evaluation), `land.ts` (composition and
   the PR handoff), `run.ts` (dispatch).
-- `packages/sandcastle/src/prompts/queue.ts` (`{{QUEUE_RULES}}`) — the review contract as the agents
+- `src/prompts/queue.ts` (`{{QUEUE_RULES}}`) — the review contract as the agents
   see it; override it with that placeholder, never with hard-coded queue instructions.

@@ -200,4 +200,4 @@ seeds `general-purpose` and `Explore` regardless of what the wrapper returns.
 
 `sandcastle --help` and `sandcastle queue <subcommand> --help` cover the flags and exit codes. The
 operational contract for the queue — including how a review must register its follow-ups — lives in
-[`docs/skills/sandcastle/SKILL.md`](../../docs/skills/sandcastle/SKILL.md).
+[`skills/sandcastle/SKILL.md`](skills/sandcastle/SKILL.md).

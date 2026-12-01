@@ -1,4 +1,29 @@
-dist/
-.sandcastle/
+# Environment and local state
+*.env
+.sandcastle/**
+!.sandcastle/.gitkeep
+.pnpm-store/
 .tmp/
+.diracrules
+.zcode
+.dirac-cache
+.dirac/
+.agents
+
+# Dependencies
+node_modules
+
+# Build output
+dist/
+coverage/
 *.tsbuildinfo
+*.config.d.ts
+.cache/
+
+# Editor / OS
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.history/
+Thumbs.db
+Thumbs.db:encryptable

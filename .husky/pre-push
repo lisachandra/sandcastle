@@ -1,0 +1,2 @@
+#!/bin/sh
+pnpm typecheck && pnpm lint:fix && pnpm build && pnpm test || exit 1

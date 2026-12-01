@@ -1,0 +1,28 @@
+{
+	"js/ts.experimental.useTsgo": false,
+	"js/ts.tsdk.path": "node_modules/typescript/lib",
+	"js/ts.tsdk.promptToUseWorkspaceVersion": true,
+	"files.eol": "\n",
+	"oxc.typeAware": false,
+	"oxc.tsConfigPath": "${workspaceFolder}\\tsconfig.json",
+	"editor.defaultFormatter": "oxc.oxc-vscode",
+	"editor.codeActionsOnSave": {
+		"source.fixAll.oxc": "always"
+	},
+	"oxc.enable": true,
+	"npm.packageManager": "pnpm",
+	"mise.configureExtensionsUseSymLinks": true,
+	"files.exclude": {
+		"**/.git": true,
+		"**/.svn": true,
+		"**/.hg": true,
+		"**/.DS_Store": true,
+		"**/Thumbs.db": true
+	},
+	"chat.hookFilesLocations": {
+		"./.agents/settings.json": true
+	},
+	"debug.javascript.defaultRuntimeExecutable": {
+		"pwa-node": "${workspaceFolder}\\.vscode\\mise-tools\\node"
+	}
+}

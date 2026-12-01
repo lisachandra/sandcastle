@@ -1,0 +1,8 @@
+[tools]
+gh = "2.103.3"
+jq = "1.8.2"
+pnpm = "12.19.0"
+node = { version = "lts" }
+
+[env]
+_.file = { path = ".env", redact = true }

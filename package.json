@@ -6,19 +6,18 @@
 		"agents",
 		"cli",
 		"github",
-		"roblox-ts",
 		"sandcastle",
 		"worktrees"
 	],
-	"homepage": "https://github.com/lisachandra/rbxts",
+	"homepage": "https://github.com/lisachandra/sandcastle",
 	"bugs": {
-		"url": "https://github.com/lisachandra/rbxts/issues"
+		"url": "https://github.com/lisachandra/sandcastle/issues"
 	},
 	"license": "MIT",
-	"author": "lisachandra <lisachandra@proton.me>",
+	"author": "lisachandra <[REDACTED_EMAIL]>",
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/lisachandra/rbxts"
+		"url": "https://github.com/lisachandra/sandcastle"
 	},
 	"bin": {
 		"sandcastle": "dist/main.js"
@@ -27,6 +26,7 @@
 		"dist",
 		"prompts",
 		"assets",
+		"skills",
 		"README.md",
 		"!**/*.tsbuildinfo"
 	],
@@ -45,34 +45,66 @@
 	},
 	"scripts": {
 		"build": "shx rm -rf dist && tsc -p tsconfig.json && tsc -p web/tsconfig.json && vite build --config web/vite.config.ts",
-		"dev": "tsc -p tsconfig.json --watch",
+		"changeset": "changeset",
 		"clean": "shx rm -rf dist .sandcastle .tmp",
-		"web:build": "vite build --config web/vite.config.ts",
-		"web:dev": "vite --config web/vite.config.ts",
+		"commit": "cz",
+		"dev": "tsc -p tsconfig.json --watch",
+		"issues:agent-ready": "node dist/main.js queue list",
+		"issues:audit": "gh issue list --state open --limit 200 --json number,title,labels,url",
+		"issues:labels": "gh label list --limit 200",
+		"lint": "oxfmt --check && oxlint",
+		"lint:fix": "oxfmt && oxlint --fix",
+		"prepare": "node .husky/install.mjs",
+		"release": "pnpm publish --access=public && pnpm changeset tag",
+		"sandcastle": "node dist/main.js",
+		"sandcastle:all": "node dist/main.js --issue all",
+		"sandcastle:issue": "node dist/main.js",
+		"setup": "pnpm install --frozen-lockfile && pnpm build",
 		"test": "tsc -p tsconfig.test.json && vitest run",
 		"test:coverage": "tsc -p tsconfig.test.json && vitest run --coverage",
-		"prepare": "pnpm build"
+		"typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit && tsc -p web/tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit",
+		"version": "changeset version",
+		"web:build": "vite build --config web/vite.config.ts",
+		"web:dev": "vite --config web/vite.config.ts"
 	},
 	"dependencies": {
-		"@ai-hero/sandcastle": "catalog:",
-		"jiti": "catalog:",
-		"zod": "catalog:"
+		"@ai-hero/sandcastle": "0.10.0",
+		"jiti": "2.6.1",
+		"zod": "4.4.3"
 	},
 	"devDependencies": {
-		"@dagrejs/dagre": "catalog:",
-		"@types/node": "catalog:",
-		"@types/react": "catalog:",
-		"@types/react-dom": "catalog:",
-		"@vitejs/plugin-react": "catalog:",
-		"@vitest/coverage-v8": "catalog:",
-		"@xyflow/react": "catalog:",
-		"react": "catalog:",
-		"react-dom": "catalog:",
-		"shx": "catalog:",
-		"tsx": "catalog:",
-		"typescript": "catalog:",
-		"vite": "catalog:",
-		"vitest": "catalog:"
+		"@changesets/changelog-github": "0.6.0",
+		"@changesets/cli": "2.31.0",
+		"@commitlint/cli": "20.5.3",
+		"@commitlint/config-conventional": "20.5.3",
+		"@commitlint/prompt-cli": "20.5.3",
+		"@commitlint/types": "20.5.0",
+		"@dagrejs/dagre": "3.1.1",
+		"@isentinel/eslint-config": "6.0.0-beta.11",
+		"@isentinel/tsconfig": "1.2.0",
+		"@types/node": "24.10.4",
+		"@types/react": "19.3.0",
+		"@types/react-dom": "19.3.0",
+		"@typescript-eslint/eslint-plugin": "8.65.0",
+		"@vitejs/plugin-react": "6.1.1",
+		"@vitest/coverage-v8": "5.1.0",
+		"@vitest/eslint-plugin": "1.6.23",
+		"@xyflow/react": "12.12.0",
+		"eslint": "10.8.0",
+		"eslint-plugin-react-jsx": "5.16.1",
+		"eslint-plugin-react-naming-convention": "5.16.1",
+		"eslint-plugin-react-x": "5.16.1",
+		"husky": "9.1.7",
+		"oxfmt": "0.60.0",
+		"oxlint": "1.73.0",
+		"oxlint-tsgolint": "0.24.0",
+		"react": "19.3.0",
+		"react-dom": "19.3.0",
+		"shx": "0.4.0",
+		"tsx": "4.21.0",
+		"typescript": "6.0.3",
+		"vite": "8.3.1",
+		"vitest": "5.1.0"
 	},
 	"engines": {
 		"node": ">=20.12"

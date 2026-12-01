@@ -1,0 +1,31 @@
+allowBuilds:
+    esbuild: true
+
+autoInstallPeers: true
+
+configDependencies:
+    "@pnpm/plugin-trusted-deps": 0.2.2+sha512-+ZupiXKJhW2fbSilfyRp+wrAY54MKg+c0JWSFGdeb/y9bUoYN5u4XLOZ0Txk7O2bBa6NMhWrX5mwmsHP3/nm9Q==
+
+minimumReleaseAgeExclude:
+    - "@isentinel/eslint-config@6.0.0-beta.11"
+
+onlyBuiltDependencies:
+    - unrs-resolver
+
+publicHoistPattern:
+    - "*eslint*"
+
+saveExact: true
+
+shellEmulator: true
+
+trustPolicy: no-downgrade
+
+trustPolicyExclude:
+    - eslint-config-prettier@9.1.2
+    - semver@5.7.2
+    - chokidar@4.0.3
+
+updateConfig:
+    ignoreDependencies:
+        - "@types/node"

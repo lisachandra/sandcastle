@@ -1,0 +1,53 @@
+name: Checkout
+description: Resolve the correct git ref for pull_request, push, or workflow_run events and check out the repository
+
+outputs:
+  ref:
+    description: Resolved git ref or SHA used for checkout
+    value: ${{ steps.extract_ref.outputs.ref }}
+
+runs:
+  using: composite
+  steps:
+    - if: ${{ github.event_name == 'workflow_run' }}
+      name: Download PR Info
+      uses: actions/download-artifact@v4
+      with:
+        github-token: ${{ github.token }}
+        name: pr-info
+        run-id: ${{ github.event.workflow_run.id }}
+
+    - id: extract_ref
+      name: Extract Ref
+      run: |
+        EVENT_NAME="${{ github.event_name }}"
+
+        if [ "$EVENT_NAME" == "workflow_run" ]; then
+          if [ -f "pr_info.txt" ]; then
+            PR_SHA=$(grep "pr_sha=" pr_info.txt | cut -d= -f2)
+            REF="$PR_SHA"
+          else
+            REF=$(jq -r '.workflow_run.head_sha // empty' "$GITHUB_EVENT_PATH")
+            if [ -z "$REF" ]; then REF="${{ github.ref }}"; fi
+          fi
+        elif [ "$EVENT_NAME" == "pull_request" ]; then
+          REF=$(jq -r '.pull_request.head.sha // empty' "$GITHUB_EVENT_PATH")
+        else
+          REF="${{ github.ref }}"
+        fi
+
+        echo "ref=$REF" >> $GITHUB_OUTPUT
+      shell: bash
+
+    - name: Checkout code
+      uses: actions/checkout@v6
+      with:
+        clean: true
+        ref: ${{ steps.extract_ref.outputs.ref }}
+
+    - name: Expand to Full Checkout
+      run: |
+        git sparse-checkout disable
+        git fetch origin ${{ steps.extract_ref.outputs.ref }}
+        git checkout ${{ steps.extract_ref.outputs.ref }}
+      shell: bash

@@ -1,0 +1,66 @@
+# yaml-language-server:
+# $schema=https://raw.githubusercontent.com/streetsidesoftware/cspell/main/cspell.schema.json
+
+version: "0.2"
+language: en
+
+words:
+    - commitlint
+    - CPAMC
+    - dagre
+    - dagrejs
+    - deepseek
+    - dirac
+    - diracrules
+    - gitdir
+    - gitlink
+    - gpgsign
+    - greppable
+    - guids
+    - idempotently
+    - indegree
+    - isentinel
+    - jiti
+    - keepalives
+    - keep-alives
+    - lisachandra
+    - marginx
+    - marginy
+    - mklink
+    - neighbours
+    - nodesep
+    - normalised
+    - opencode
+    - oxfmt
+    - oxlint
+    - precheck
+    - prefs
+    - rankdir
+    - ranksep
+    - rebased
+    - recompose
+    - recomposed
+    - renderable
+    - sessioned
+    - shx
+    - subcommand
+    - subcommands
+    - tsgo
+    - tsgolint
+    - unlanded
+    - unparseable
+    - unreviewed
+    - unscanned
+    - upserted
+    - upserts
+    - vitest
+    - wayfinder
+    - worktree
+    - worktrees
+    - wsarecv
+    - xhigh
+    - xyflow
+    - zcode
+    - zcodejwttoken
+    - zhipu
+    - zpreflight

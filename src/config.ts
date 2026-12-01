@@ -512,7 +512,7 @@ export function loadConfig(repoRoot: string): ResolvedSandcastleConfig {
 					parsed.skills?.defaults?.implement ?? defaultConfig.skills.defaults.implement,
 				review: parsed.skills?.defaults?.review ?? defaultConfig.skills.defaults.review,
 			},
-			labels: { ...defaultConfig.skills.labels, ...(parsed.skills?.labels ?? {}) },
+			labels: { ...defaultConfig.skills.labels, ...parsed.skills?.labels },
 		},
 		symlinks: parsed.symlinks ?? defaultConfig.symlinks,
 	};

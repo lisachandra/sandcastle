@@ -1,0 +1,13 @@
+{
+	"sequences": [
+		{
+			"issues": ["1", "4", "2", "3"],
+			"name": "sandcastle-queue-hardening",
+			"notes": "Order 1 -> 4 -> 2 -> 3. #1 adds validation to writeQueueManifest and assertIntegrationName at the CLI, so the manifest write path stops accepting a name the read path refuses. #4 follows it because both touch the containment/quoting story and #4's queue graph --write decision wants #1's containment seam in place. #2 strips control characters where the graph payload is built, which #3 then moves into one loader; doing #2 first means #3 relocates sanitized data rather than relocating raw data and sanitizing it afterwards, so the escaping cannot be lost in the move. #3 is last because it is the widest diff (five call sites) and benefits from the other three being settled. Files: #1 src/queue/manifest.ts + src/queue/bootstrap.ts + src/queue/ops.ts; #4 src/queue/serve.ts + assets/zcodeWrapper.mjs + src/queue/commands.ts; #2 src/queue/graph.ts + src/queue/render.ts + src/queue/land.ts; #3 src/queue/context.ts + commands.ts + run.ts + pool.ts + clean.ts + land.ts + serve.ts. #2 and #3 both touch graph.ts/render.ts/land.ts, hence the serialization; they are in one batch so the chain resolves it.",
+			"title": "sandcastle: queue write validation, quoting, escaping, one view"
+		}
+	],
+	"serialized": [],
+	"updatedAt": "2026-12-01T00:00:00.000Z",
+	"version": 3
+}

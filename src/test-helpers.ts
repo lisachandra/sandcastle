@@ -15,8 +15,9 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach } from "vitest";
 
 import { cancellation } from "./cancel.js";
+import { loadConfig, type ResolvedSandcastleConfig } from "./config.js";
 import { issueBranch } from "./git.js";
-import { io } from "./runtime.js";
+import { applyConfig, config, io } from "./runtime.js";
 import type { PhaseState, PhaseStatus } from "./types.js";
 
 export const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -25,6 +26,21 @@ export const plansDir = join(repositoryRoot, ".sandcastle", "plans");
 export const stateDir = join(repositoryRoot, ".sandcastle", "state");
 export const integrationsDir = join(repositoryRoot, ".sandcastle", "integrations");
 export const markersDir = join(repositoryRoot, ".sandcastle", "markers");
+
+/**
+ * Snapshot of package defaults so tests see clean defaults even when the repo's own
+ * `sandcastle.config.ts` sits at `repositoryRoot`.
+ */
+const defaultConfigSnapshot: ResolvedSandcastleConfig = structuredClone(
+	loadConfig(join(repositoryRoot, ".sandcastle", "__test-defaults__")),
+);
+
+function restoreConfig(): void {
+	applyConfig(structuredClone(defaultConfigSnapshot));
+	delete config.setupOutput;
+}
+
+restoreConfig();
 
 const originalIo = {
 	claudeCode: io.claudeCode,
@@ -271,6 +287,7 @@ export function registerTestHooks(): void {
 	beforeEach(() => {
 		mkdirSync(tmpRoot, { recursive: true });
 		restoreIo();
+		restoreConfig();
 		/*
 		 * A cancellation is a process-wide request, so a test that exercises one must not leave the
 		 * next test cancelled. Reset before as well as after, which also covers a request leaked by a
@@ -289,6 +306,7 @@ export function registerTestHooks(): void {
 
 	afterEach(() => {
 		restoreIo();
+		restoreConfig();
 		cancellation.reset();
 		process.argv = [...originalArgv];
 		for (const [key, value] of Object.entries(originalEnv)) {
