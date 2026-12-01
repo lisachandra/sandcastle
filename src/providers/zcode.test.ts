@@ -272,13 +272,14 @@ describe("zcode wrapper (stub app-server)", () => {
 		assert.match(stdout, /"type":"session_id"/);
 	});
 
-	test("without the gate, preferences keep local subagent loading", () => {
+	test("without the gate, no session request carries a tool denylist", () => {
 		/*
 		 * Default (no ZCODE_SANDCASTLE_DISABLE_SUBAGENTS): the wrapper must not
 		 * advertise subagentRuntimeConfigEnabled, so the app-server keeps loading
-		 * agent definitions from ~/.zcode/agents and the worktree as usual.
+		 * agent definitions from ~/.zcode/agents and the worktree as usual — and
+		 * it must not deny the Agent tool either.
 		 */
-		const { prefs, status, stderr } = runWrapper("Do the thing");
+		const { prefs, seen, status, stderr } = runWrapper("Do the thing");
 		assert.equal(status, 0, `wrapper failed: ${stderr}`);
 
 		const runtimePrefs = prefs["session/requestRuntimePreferences"] as {
@@ -287,10 +288,27 @@ describe("zcode wrapper (stub app-server)", () => {
 		assert.equal(runtimePrefs?.subagentRuntimeConfigEnabled, undefined);
 		// Without the flag the request can't fire; the wrapper's answer is the null default.
 		assert.deepEqual(prefs["subagents/readRuntimeConfig"], {});
+
+		for (const method of ["session/create", "session/send"]) {
+			const frame = seen.find((entry) => entry.method === method);
+			assert.equal(
+				frame?.params?.toolDenylist,
+				undefined,
+				`${method} must not deny tools when the gate is off`,
+			);
+		}
 	});
 
-	test("ZCODE_SANDCASTLE_DISABLE_SUBAGENTS=1 leaves the session with zero subagent types", () => {
-		const { prefs, status, stderr } = runWrapper("Do the thing", {
+	test("ZCODE_SANDCASTLE_DISABLE_SUBAGENTS=1 denies the Agent tool on create and send", () => {
+		/*
+		 * The regression this pins (#549): the old opt-out only answered
+		 * built-in-fallback, which drops host/plugin profiles but leaves the
+		 * app-server's seeded `general-purpose` and `Explore` types callable — 18
+		 * Agent calls ran with the flag set. Denying Agent and its Task alias is
+		 * the half that actually removes the capability, so both must appear on
+		 * the session request and on every turn.
+		 */
+		const { prefs, seen, status, stderr } = runWrapper("Do the thing", {
 			env: { ZCODE_SANDCASTLE_DISABLE_SUBAGENTS: "1" },
 		});
 		assert.equal(status, 0, `wrapper failed: ${stderr}`);
@@ -299,11 +317,59 @@ describe("zcode wrapper (stub app-server)", () => {
 			subagentRuntimeConfigEnabled?: boolean;
 		};
 		assert.equal(runtimePrefs?.subagentRuntimeConfigEnabled, true);
-		/*
-		 * built-in-fallback: no runtime profiles, and the agent runtime skips
-		 * plugin agent definitions — the session has no subagent types at all.
-		 */
+		// Still worth answering: it stops plugin agent definitions from loading.
 		assert.deepEqual(prefs["subagents/readRuntimeConfig"], { kind: "built-in-fallback" });
+
+		const create = seen.find((frame) => frame.method === "session/create");
+		assert.deepEqual(
+			(create?.params as { toolDenylist?: Array<string> })?.toolDenylist,
+			["Agent", "Task"],
+			"session/create must deny both names of the subagent tool",
+		);
+
+		const send = seen.find((frame) => frame.method === "session/send");
+		assert.deepEqual(
+			(send?.params as { toolDenylist?: Array<string> })?.toolDenylist,
+			["Agent", "Task"],
+			"session/send must deny both names of the subagent tool",
+		);
+	});
+
+	test("ZCODE_SANDCASTLE_DISABLE_SUBAGENTS=1 denies the Agent tool on a resumed session too", () => {
+		/*
+		 * Resume rebuilds the runtime config from the resume request, so an
+		 * opt-out that only applied at create would silently restore the Agent
+		 * tool for the implement and review phases — the phases that run in a
+		 * worktree with a real workspace to write to, i.e. the ones where a
+		 * runaway subagent does the most damage.
+		 */
+		const { seen, status, stderr } = runWrapper("Do the thing", {
+			env: {
+				STUB_RESUME_MODEL_ID: "resumed-model",
+				STUB_RESUME_PROVIDER_ID: "stub",
+				ZCODE_SANDCASTLE_DISABLE_SUBAGENTS: "1",
+			},
+			extraArgs: " --resume-session stub-session-resumed",
+		});
+		assert.equal(status, 0, `wrapper failed: ${stderr}`);
+
+		const resume = seen.find((frame) => frame.method === "session/resume");
+		assert.ok(
+			resume !== undefined,
+			`no resume in ${JSON.stringify(seen.map((f) => f.method))}`,
+		);
+		assert.deepEqual(
+			(resume?.params as { toolDenylist?: Array<string> })?.toolDenylist,
+			["Agent", "Task"],
+			"session/resume must deny both names of the subagent tool",
+		);
+
+		const send = seen.find((frame) => frame.method === "session/send");
+		assert.deepEqual(
+			(send?.params as { toolDenylist?: Array<string> })?.toolDenylist,
+			["Agent", "Task"],
+			"the resumed turn must be denied as well",
+		);
 	});
 
 	test("emits tool detail from desktop-continuous tool.updated results", () => {
@@ -430,7 +496,7 @@ describe("zcode wrapper (stub app-server)", () => {
 
 		test("switches a resumed session whose model differs via session/setModel", () => {
 			const { seen, status, stderr } = runWrapper("continue", {
-				extraArgs: `${resumeArgs} --model "prov/model-x" --reasoning-effort high`,
+				extraArgs: `${resumeArgs} --model "prov/model-x" --reasoning-effort medium`,
 			});
 			assert.equal(status, 0, `wrapper failed: ${stderr}`);
 
@@ -449,7 +515,7 @@ describe("zcode wrapper (stub app-server)", () => {
 			};
 			assert.deepEqual(setModelParams?.model, {
 				modelId: "model-x",
-				options: { reasoningLevel: "high" },
+				options: { reasoningLevel: "medium" },
 				providerId: "prov",
 			});
 			assert.equal(setModelParams?.sessionId, "session-42");

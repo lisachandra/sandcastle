@@ -51,13 +51,26 @@
  * thinks > 10 min), starving upstream into AgentIdleTimeoutError mid-thought.
  * Cadence: ZCODE_SANDCASTLE_HEARTBEAT_MS (default 120000, min 100).
  *
- * Subagents: by default the app-server loads agent definitions from the local
- * user/worktree `.zcode/agents` dirs, so sandcastle agents could spawn
- * subagents. Set ZCODE_SANDCASTLE_DISABLE_SUBAGENTS=1 to opt out: the wrapper
- * advertises `subagentRuntimeConfigEnabled` and answers
- * `subagents/readRuntimeConfig` with `built-in-fallback`, leaving the session
- * with zero subagent types (no runtime profiles, and plugin agent definitions
- * are skipped too).
+ * Subagents: set ZCODE_SANDCASTLE_DISABLE_SUBAGENTS=1 to stop the agent from
+ * spawning any. Two mechanisms are needed, because neither is sufficient alone
+ * (issue #549 ran 18 Agent calls with the old flag set):
+ *
+ *   1. Agent *definitions*: the wrapper advertises
+ *      `subagentRuntimeConfigEnabled` and answers `subagents/readRuntimeConfig`
+ *      with `built-in-fallback`. That drops host-delivered and plugin agent
+ *      profiles, but NOT the two built-ins — the app-server's own
+ *      `normalizeAgentProfiles` seeds `general-purpose` and `Explore`
+ *      unconditionally before merging, so a fallback session still exposes
+ *      both. This alone cannot disable subagents.
+ *
+ *   2. The Agent *tool*: the wrapper puts `Agent` and `Task` on the session
+ *      request's `toolDenylist`. The app-server filters denied tools out of
+ *      the adverts the model sees (and `Task` is the Claude-Code-compatible
+ *      alias of `Agent` — leave either one out and it remains callable).
+ *
+ * `toolDenylist` is forwarded on session/create and session/resume, so a
+ * resumed phase is denied exactly like a fresh one. Without the env var both
+ * mechanisms stay off and local agent definitions load as usual.
  */
 
 import { createDecipheriv, createHash } from "node:crypto";
@@ -76,14 +89,19 @@ import { createInterface } from "node:readline";
 
 const DELIVERY_KIND = "desktop-continuous";
 /*
- * Opt out of subagent spawning. Without this the app-server loads agent
- * definitions from ~/.zcode/agents and the worktree's .zcode/agents, so the
- * agent has subagent types to spawn. With it, the wrapper advertises
- * subagentRuntimeConfigEnabled (definitions come from the wrapper instead of
- * local disks) and answers subagents/readRuntimeConfig with built-in-fallback
- * — zero profiles, and the caller skips plugin agent definitions too.
+ * Opt out of subagent spawning (both halves are required — see the header):
+ *
+ * - The profiles half stops local/plugin agent definitions from loading. The
+ *   app-server's built-in `general-purpose` and `Explore` types survive it.
+ * - The tool half is what actually removes the capability: `Agent` is the tool
+ *   and `Task` its Claude-Code-compatible alias, so denying only one leaves the
+ *   other callable.
  */
 const SUBAGENTS_DISABLED = process.env.ZCODE_SANDCASTLE_DISABLE_SUBAGENTS === "1";
+/** Tools that launch a subagent; denied together whenever the opt-out is set. */
+const SUBAGENT_TOOL_NAMES = ["Agent", "Task"];
+/** `toolDenylist` for a session request; empty (the key is omitted) unless opted out. */
+const SUBAGENT_TOOL_DENYLIST = SUBAGENTS_DISABLED ? SUBAGENT_TOOL_NAMES : [];
 
 const RUNTIME_PREFERENCES = {
 	askUserQuestionAutoResolutionEnabled: true,
@@ -880,10 +898,11 @@ async function handleServerRequest(frame) {
 
 	if (method === "subagents/readRuntimeConfig") {
 		/*
-		 * The SUBAGENTS_DISABLED preference above makes the app-server request
-		 * agent definitions from the wrapper; built-in-fallback hands back none
-		 * (empty profiles, and the caller skips plugin agent definitions), so
-		 * the session has no subagent types at all.
+		 * built-in-fallback drops host-delivered and plugin agent profiles. It
+		 * does NOT remove `general-purpose`/`Explore`: the app-server seeds those
+		 * two built-ins after merging, so the toolDenylist below is what actually
+		 * denies subagent spawning. Answering here keeps plugin definitions from
+		 * loading at all, which is the cheap half of the opt-out.
 		 */
 		respond(id, SUBAGENTS_DISABLED ? { kind: "built-in-fallback" } : {});
 		return;
@@ -1576,12 +1595,13 @@ function modelKeyOf(selection) {
  * attempt, so apply the difference explicitly through the session-scoped mutators.
  *
  * The comparison reads the resumed snapshot's live selection (`settings.model.current` carries the
- * reasoning level; `session.model` is the bare `providerId/modelId`). The effort is only applied
- * when the session reports it among `settings.thoughtLevel.available`: `setThoughtLevel` throws for
- * a level the model does not register, and a model without reasoning levels must not fail a phase
- * over it. A model mismatch is fatal: running the phase on an unrequested model is the bug this
- * exists to prevent. `persistAsWorkspaceLastUsed` stays false so a sandcastle run never rewrites
- * the desktop app's last-used selection.
+ * reasoning level; `session.model` is the bare `providerId/modelId`). For the same model, effort is
+ * only applied when the session reports it among `settings.thoughtLevel.available`:
+ * `setThoughtLevel` throws for a level the model does not register, and a model without reasoning
+ * levels must not fail a phase over it. A model mismatch is fatal: running the phase on an
+ * unrequested model is the bug this exists to prevent. `persistAsWorkspaceLastUsed` stays false so
+ * a sandcastle run never rewrites the desktop app's last-used selection. When switching models,
+ * app-server validates the requested effort on the destination model.
  */
 async function applyResumedSelection(sessionId, snapshot) {
 	const restored = snapshot?.settings?.model?.current ?? snapshot?.session?.model;
@@ -1604,9 +1624,7 @@ async function applyResumedSelection(sessionId, snapshot) {
 					model: {
 						modelId: modelIdParts.join("/"),
 						providerId,
-						...(requestedEffort !== ""
-							? { options: { reasoningLevel: requestedEffort } }
-							: {}),
+						...(args.effort !== "" ? { options: { reasoningLevel: args.effort } } : {}),
 					},
 					persistAsWorkspaceLastUsed: false,
 					sessionId,
@@ -1614,7 +1632,7 @@ async function applyResumedSelection(sessionId, snapshot) {
 				30_000,
 			);
 			emitNote(
-				`resumed session switched to ${args.model}${requestedEffort !== "" ? ` (${requestedEffort})` : ""}`,
+				`resumed session switched to ${args.model}${args.effort !== "" ? ` (${args.effort})` : ""}`,
 			);
 		} catch (error) {
 			await fail(`session/setModel failed: ${error.message}`);
@@ -1664,6 +1682,20 @@ if (hasExplicitModel && providerId.startsWith("account:")) {
  * request's `thoughtLevel` at all — see applyResumedSelection, which
  * re-asserts both on the resumed session.
  */
+/*
+ * Say the opt-out out loud on every phase. The old flag left no trace in a run
+ * log, so #549's 18 Agent calls read as "the flag is broken" rather than "this
+ * flag never denied the tool"; a line here makes the next such report trivial
+ * to settle. Rides on stderr like every other diagnostic (agent-wrapper.sh
+ * merges it into the log).
+ */
+if (SUBAGENTS_DISABLED) {
+	emitNote(
+		`denying subagent tools (${SUBAGENT_TOOL_DENYLIST.join(", ")}) on this session ` +
+			"and turn; built-in-fallback alone would leave general-purpose and Explore callable",
+	);
+}
+
 let created;
 try {
 	if (args.resumeSession !== "") {
@@ -1677,6 +1709,12 @@ try {
 				 * session/setThoughtLevel so the requested effort takes effect.
 				 */
 				workspace: { workspaceKey: cwd, workspacePath: cwd },
+				/*
+				 * Re-applied on resume, not inherited from the first phase: the
+				 * app-server rebuilds the runtime config from this request, so a
+				 * resumed phase would otherwise regain the Agent tool.
+				 */
+				...(SUBAGENTS_DISABLED ? { toolDenylist: SUBAGENT_TOOL_DENYLIST } : {}),
 			},
 			120_000,
 		);
@@ -1711,6 +1749,12 @@ try {
 				 * first turn with "Reasoning level is required".
 				 */
 				...(hasExplicitModel && args.effort !== "" ? { thoughtLevel: args.effort } : {}),
+				/*
+				 * The Agent tool is filtered out of the model's adverts here. This is
+				 * the half of the opt-out that actually denies subagents — see the
+				 * header: built-in-fallback leaves general-purpose/Explore callable.
+				 */
+				...(SUBAGENTS_DISABLED ? { toolDenylist: SUBAGENT_TOOL_DENYLIST } : {}),
 			},
 			120_000,
 		);
@@ -1749,7 +1793,21 @@ if (args.resumeSession !== "") {
 
 markActivity();
 try {
-	await request("session/send", { content: prompt, sessionId }, 30_000);
+	await request(
+		"session/send",
+		{
+			content: prompt,
+			sessionId,
+			/*
+			 * The turn-level copy. `session/send`'s toolDenylist is what the turn
+			 * reads when it filters the tool list, so the deny holds even if a
+			 * session-level deny were dropped — and it is re-sent every phase, which
+			 * is what keeps a resumed session denied.
+			 */
+			...(SUBAGENTS_DISABLED ? { toolDenylist: SUBAGENT_TOOL_DENYLIST } : {}),
+		},
+		30_000,
+	);
 } catch (err) {
 	await shutdown(sessionId);
 	await fail(`session/send failed: ${err.message}`);

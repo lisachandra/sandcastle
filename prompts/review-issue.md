@@ -66,7 +66,7 @@ Suites a repo documents as slow (its `AGENTS.md` carries the number) start detac
 
 Leave a concise review summary as a comment on the issue with:
 
-- a machine-readable status line, exactly `Sandcastle-Review: APPROVED` or `Sandcastle-Review: BLOCKED`, on its own line,
+- a machine-readable status line, exactly `Sandcastle-Review: APPROVED` or `Sandcastle-Review: BLOCKED`, on its own line as plain text (no backticks),
 - risks,
 - missing validation, each entry naming the command, its wall time, and what stayed unverified,
 - the follow-up issue numbers you registered.

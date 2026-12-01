@@ -6,7 +6,7 @@ import { describe, test } from "vitest";
 import { runAll, runSingleIssue } from "./issue.js";
 import { markerPath } from "./markers.js";
 import { clearSession, saveSession } from "./providers/session-store.js";
-import { config, io } from "./runtime.js";
+import { config, io, worktreePathForBranch } from "./runtime.js";
 import { resumableSession } from "./session-resume.js";
 import { readState, writeState } from "./state.js";
 import {
@@ -197,6 +197,69 @@ describe("orchestration with heavy stubs", () => {
 		cleanupIssueArtifacts(issue);
 		rmSync(worktree, { force: true, recursive: true });
 	});
+
+	test.each([false, true])(
+		"resumed checkout restores the plan (force design: %s)",
+		async (force) => {
+			const issue = uniqueIssue();
+			const worktree = worktreePathForBranch(`sandcastle/issue-${issue}`);
+			writeState(
+				makeState(issue, {
+					commits: ["c1"],
+					design: "done",
+					implement: "done",
+					review: "done",
+				}),
+			);
+			gitStub({
+				file: (args) => {
+					if (args[0] === "worktree" && args[1] === "add") {
+						const plans = join(worktree, config.dir, "plans");
+						mkdirSync(plans, { recursive: true });
+						writeFileSync(join(plans, `${issue}.md`), "# Restored plan", "utf8");
+					}
+
+					if (args[0] === "rev-list") {
+						return "1";
+					}
+
+					if (args[0] === "rev-parse") {
+						return "abc1234567890";
+					}
+
+					return "";
+				},
+				sync: (command) =>
+					command.includes("gh issue view")
+						? JSON.stringify({ labels: [], title: "Test issue" })
+						: "",
+			});
+			let runCalls = 0;
+			io.run = async () => {
+				runCalls += 1;
+				throw new Error("design crashed");
+			};
+
+			try {
+				const run = () =>
+					runSingleIssue(issue, "model", "low", {
+						agentBackend: "dirac",
+						...(force ? { force: "design" as const } : {}),
+						resume: true,
+						skipSetup: true,
+					});
+				await (force ? assert.rejects(run, /design crashed/) : run());
+
+				assert.equal(runCalls, force ? 1 : 0);
+				const state = readState(issue);
+				assert.equal(state?.phases.design.status, force ? "failed" : "done");
+				assert.equal(state?.phases.review.status, "done");
+			} finally {
+				cleanupIssueArtifacts(issue);
+				rmSync(worktree, { force: true, recursive: true });
+			}
+		},
+	);
 
 	test("runSingleIssue resume without a plan runs design then re-evaluates implement and review", async () => {
 		const issue = uniqueIssue();

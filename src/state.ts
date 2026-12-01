@@ -144,12 +144,12 @@ export function getLatestReviewMarker(issueNumber: string): undefined | ReviewMa
 	const data = JSON.parse(output) as { comments?: Array<{ body?: string }> };
 	const markers: Array<ReviewMarker> = (data.comments ?? []).flatMap((comment) => {
 		const markerPattern = new RegExp(
-			`^\\s*${escapeRegExp(config.reviewMarker)}\\s*:\\s*(APPROVED|BLOCKED)\\s*$`,
+			String.raw`^[^\S\r\n]*(${"`"}?)${escapeRegExp(config.reviewMarker)}\s*:\s*(APPROVED|BLOCKED)\1[^\S\r\n]*$`,
 			"gim",
 		);
 		const matches = [...(comment.body ?? "").matchAll(markerPattern)];
 		return matches.flatMap((match) => {
-			const marker = match[1]?.toUpperCase();
+			const marker = match[2]?.toUpperCase();
 			return marker === "APPROVED" || marker === "BLOCKED" ? [marker] : [];
 		});
 	});

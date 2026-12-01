@@ -484,11 +484,11 @@ function syncIssueStateOnResume(params: {
 }
 
 interface ExecuteIssuePhasesParams {
-	attempted: Set<PhaseName>;
 	eval_: EvaluationResult;
 	issueLabels: Array<string>;
 	issueNumber: string;
 	logPath: string;
+	onPhase: (phase: PhaseName | undefined) => void;
 	options?: {
 		baseRef?: string;
 		force?: true | PhaseName;
@@ -632,16 +632,6 @@ async function executeIssuePhases(params: ExecuteIssuePhasesParams): Promise<voi
 	};
 
 	for (const def of issuePhaseDefs) {
-		/*
-		 * Design keeps the pre-flight answer, and that is load-bearing: a fresh `--issue N` (no
-		 * `--resume`, no `--phase`) starts from `createFreshPhaseEvaluation`, so it re-plans even when
-		 * a plan file is still on disk from an earlier run. Re-deriving design's answer from on-disk
-		 * state would skip that re-plan and quietly turn a fresh run into a resume.
-		 *
-		 * Every later phase is re-evaluated instead: design produces the plan implement needs and
-		 * implement produces the commits review needs, so an answer computed before the run started is
-		 * not a valid one for the phase that follows it.
-		 */
 		const decision =
 			def.name === "design" ? params.eval_.design : reEvaluatePhase(params, def.name);
 		if (decision === "skip") {
@@ -657,9 +647,10 @@ async function executeIssuePhases(params: ExecuteIssuePhasesParams): Promise<voi
 			continue;
 		}
 
-		params.attempted.add(def.name);
+		params.onPhase(def.name);
 		await runIssuePhase(def, context);
 		def.after?.(context);
+		params.onPhase(undefined);
 	}
 
 	if (
@@ -672,22 +663,7 @@ async function executeIssuePhases(params: ExecuteIssuePhasesParams): Promise<voi
 	}
 }
 
-function resolveActiveFailedPhase(
-	eval_: EvaluationResult,
-	state: PhaseState,
-	attempted: ReadonlySet<PhaseName>,
-): PhaseName {
-	/*
-	 * Prefer the phases actually attempted this invocation: the first one that did not
-	 * finish is the one that failed. This avoids blaming review when implement was the
-	 * phase that ran and failed on a resumed run.
-	 */
-	for (const phase of ["design", "implement", "review"] as const) {
-		if (attempted.has(phase) && state.phases[phase].status !== "done") {
-			return phase;
-		}
-	}
-
+function resolveActiveFailedPhase(eval_: EvaluationResult, state: PhaseState): PhaseName {
 	/*
 	 * Fallback when nothing was attempted (e.g. setup failed before any phase ran):
 	 * keep --phase isolation semantics by respecting which phases were in scope.
@@ -810,7 +786,7 @@ export async function runSingleIssue(
 		implement: steps.implement.model,
 		review: steps.review.model,
 	};
-	const eval_ =
+	let eval_ =
 		resume || options?.phase
 			? evaluatePhases(issueNumber, models, {
 					baseRef: options?.baseRef,
@@ -820,10 +796,6 @@ export async function runSingleIssue(
 					worktree: options?.worktree,
 				})
 			: createFreshPhaseEvaluation();
-
-	if (resume || options?.phase) {
-		printPhaseEvaluation(eval_);
-	}
 
 	const { issueLabels, issueTitle } = loadIssueContext(issueNumber);
 
@@ -872,8 +844,23 @@ export async function runSingleIssue(
 	syncIssueStateOnResume({ effort, model, options, resume, state, steps });
 
 	const sandbox = await createIssueSandbox(branchName, suppliedWorktree, options?.baseRef);
-	const attempted = new Set<PhaseName>();
+	let runningPhase: PhaseName | undefined;
 	try {
+		if (resume && eval_.design === "start") {
+			// A plan committed to the issue branch is only visible after checkout.
+			eval_ = evaluatePhases(issueNumber, models, {
+				baseRef: options?.baseRef,
+				force: options?.force,
+				phase: options?.phase,
+				resume,
+				worktree: sandbox.worktreePath,
+			});
+		}
+
+		if (resume || options?.phase) {
+			printPhaseEvaluation(eval_);
+		}
+
 		if (eval_.design !== "skip" || eval_.implement !== "skip" || eval_.review !== "skip") {
 			const setupNote = prepareIssueWorktree(
 				sandbox.worktreePath,
@@ -893,11 +880,13 @@ export async function runSingleIssue(
 		}
 
 		await executeIssuePhases({
-			attempted,
 			eval_,
 			issueLabels,
 			issueNumber,
 			logPath,
+			onPhase: (phase) => {
+				runningPhase = phase;
+			},
 			options,
 			reloader,
 			sandbox,
@@ -906,7 +895,7 @@ export async function runSingleIssue(
 			steps,
 		});
 	} catch (err) {
-		const activePhase = resolveActiveFailedPhase(eval_, state, attempted);
+		const activePhase = runningPhase ?? resolveActiveFailedPhase(eval_, state);
 		updatePhase(state, activePhase, "failed", { error: String(err) });
 		state.lastError = String(err);
 		writeState(state);

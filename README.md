@@ -181,6 +181,23 @@ review through one conversation so each phase sees the previous reasoning. Resum
 
 `codex`, `claude-code`, `cursor`, `opencode`, `copilot`, and `pi` run each phase fresh.
 
+### ZCode wrapper environment
+
+The zcode backend runs through `assets/zcodeWrapper.mjs`, which honors these variables. Set them in
+the repository's `.sandcastle/.env`, which the runner loads at startup (`src/runtime.ts`) and which
+also feeds the agent process env; a value already exported by the shell is not replaced.
+
+| Variable                             | Default  | Meaning                                                                                                                                                    |
+| ------------------------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ZCODE_SANDCASTLE_DISABLE_SUBAGENTS` | unset    | `1` denies the `Agent`/`Task` tools on the session and every turn, so a phase cannot spawn subagents. Without it the agent keeps the usual subagent tools. |
+| `ZCODE_SANDCASTLE_HEARTBEAT_MS`      | `120000` | Keep-alive cadence while the model streams (min 100). Prevents upstream's 600s idle watchdog from killing long thinking phases.                            |
+| `ZCODE_SANDCASTLE_BIN`               | unset    | Overrides binary resolution (`zcode` on `PATH`, then the desktop app's bundled CLI).                                                                       |
+| `ZCODE_MODEL_RETRY_MAX_RETRIES`      | `100000` | Injected unless preset; a flaky provider then retries far past zcode's 10-attempt default.                                                                 |
+
+When the opt-out is active the wrapper logs `denying subagent tools (Agent, Task) ...` — a run log
+without that line did not have it. Built-in fallback alone is not enough, because the app-server
+seeds `general-purpose` and `Explore` regardless of what the wrapper returns.
+
 `sandcastle --help` and `sandcastle queue <subcommand> --help` cover the flags and exit codes. The
 operational contract for the queue — including how a review must register its follow-ups — lives in
 [`docs/skills/sandcastle/SKILL.md`](../../docs/skills/sandcastle/SKILL.md).

@@ -35,14 +35,19 @@ const PROVIDER_ID = "71fe3b98-87e8-4798-ac98-8985c12de697";
 const START_PLAN_ID = "account:zai-start-plan";
 const INDIVIDUAL_PLAN_ID = "account:zai-individual-coding-plan";
 
-function configWithProviders(): unknown {
+function configWithProviders(providerModelRules: Array<unknown> = []): unknown {
 	return {
 		config: {
 			providerConfigRules: {
+				providerModelRules,
 				providerRules: [
 					{
 						config: {
-							personalModelIds: ["th/glm-5.3-flash", "th/deepseek-v4.1-flash"],
+							personalModelIds: [
+								"th/glm-5.3-flash",
+								"th/deepseek-v4.1-flash",
+								"codex/gpt-6.2-sol",
+							],
 						},
 						enabled: true,
 						providerId: PROVIDER_ID,
@@ -147,15 +152,37 @@ describe("zcode model/effort preflight", () => {
 		);
 	});
 
-	test("rejects an effort zcode does not register", () => {
-		const paths = [writeConfig(configWithProviders())];
+	test("uses reasoning levels from the exact provider/model pair", () => {
+		const modelRule = (modelId: string, values: Array<string>) => ({
+			config: { optionSpecs: { reasoningLevel: { values } } },
+			modelId,
+			providerId: PROVIDER_ID,
+		});
+		const codex = "codex/gpt-6.2-sol";
+		const deepseek = "th/deepseek-v4.1-flash";
+		const paths = [
+			writeConfig(
+				configWithProviders([
+					modelRule(codex, ["disabled", "medium", "high", "xhigh"]),
+					modelRule(deepseek, ["low", "high", "max"]),
+				]),
+			),
+		];
+		assert.doesNotThrow(() =>
+			assertZcodeModelSelectable(`${PROVIDER_ID}/${codex}`, "medium", paths),
+		);
 		assert.throws(
-			() => assertZcodeModelSelectable(`${PROVIDER_ID}/th/glm-5.3-flash`, "xhigh", paths),
-			(error: unknown) => {
-				assert.ok(error instanceof ZcodePreflightError);
-				assert.match(error.message, /xhigh.*not one of/);
-				return true;
-			},
+			() => assertZcodeModelSelectable(`${PROVIDER_ID}/${deepseek}`, "medium", paths),
+			/medium.*not one of high, low, max/,
+		);
+		assert.doesNotThrow(() =>
+			assertZcodeModelSelectable(`${PROVIDER_ID}/th/glm-5.3-flash`, "medium", paths),
+		);
+		assert.doesNotThrow(() =>
+			assertZcodeModelSelectable(`${PROVIDER_ID}/${deepseek}`, "medium", [
+				...paths,
+				writeConfig(configWithProviders([modelRule(deepseek, ["medium"])])),
+			]),
 		);
 	});
 

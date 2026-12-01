@@ -34,9 +34,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-/** Reasoning levels zcode registers for glm/deepseek-class models. */
-const ZCODE_EFFORT_LEVELS: ReadonlySet<string> = new Set(["high", "low", "max"]);
-
 /** Raised when the configured model/effort cannot be valid for this zcode install. */
 export class ZcodePreflightError extends Error {
 	public override name = "ZcodePreflightError";
@@ -95,9 +92,18 @@ function parseAccountAccess(rule: ProviderRule): undefined | ZcodeAccountAccess 
 	return result;
 }
 
+interface ProviderModelRule {
+	config?: { optionSpecs?: { reasoningLevel?: { values?: unknown } } };
+	modelId?: unknown;
+	providerId?: unknown;
+}
+
 interface ProviderConfig {
 	config?: {
 		providerConfigRules?: {
+			builtinProviderModelRules?: unknown;
+			manualProviderModelRules?: unknown;
+			providerModelRules?: unknown;
 			providerRules?: unknown;
 			templateRules?: unknown;
 		};
@@ -173,9 +179,11 @@ function stringList(value: unknown): Array<string> {
  */
 export function buildZcodeModelCatalog(paths: Array<string>): {
 	access: Map<string, ZcodeAccountAccess>;
+	efforts: Map<string, undefined | Array<string>>;
 	enabled: Map<string, boolean>;
 	models: Map<string, Set<string>>;
 } {
+	const efforts = new Map<string, undefined | Array<string>>();
 	const models = new Map<string, Set<string>>();
 	const enabled = new Map<string, boolean>();
 	const access = new Map<string, ZcodeAccountAccess>();
@@ -199,6 +207,42 @@ export function buildZcodeModelCatalog(paths: Array<string>): {
 		}
 
 		const rules = parsed.config?.providerConfigRules ?? {};
+		for (const rule of [
+			rules.builtinProviderModelRules,
+			rules.manualProviderModelRules,
+			rules.providerModelRules,
+		].flat()) {
+			if (typeof rule !== "object" || rule === null) {
+				continue;
+			}
+
+			const { config, modelId, providerId } = rule as ProviderModelRule;
+			const values = config?.optionSpecs?.reasoningLevel?.values;
+			if (
+				typeof providerId !== "string" ||
+				typeof modelId !== "string" ||
+				values === undefined
+			) {
+				continue;
+			}
+
+			const key = `${providerId}/${modelId}`;
+			const levels = [...new Set(stringList(values))].sort();
+			const valid =
+				Array.isArray(values) &&
+				levels.length > 0 &&
+				values.every((value) => typeof value === "string" && value.trim() !== "");
+			// If declarations disagree, let app-server resolve their precedence.
+			if (
+				!valid ||
+				(efforts.has(key) && JSON.stringify(efforts.get(key)) !== JSON.stringify(levels))
+			) {
+				efforts.set(key, undefined);
+			} else {
+				efforts.set(key, levels);
+			}
+		}
+
 		for (const rule of [rules.providerRules, rules.templateRules].flat()) {
 			if (typeof rule !== "object" || rule === null) {
 				continue;
@@ -227,7 +271,7 @@ export function buildZcodeModelCatalog(paths: Array<string>): {
 		}
 	}
 
-	return { access, enabled, models };
+	return { access, efforts, enabled, models };
 }
 
 /**
@@ -319,10 +363,11 @@ export function assertZcodeAccountProviderServable(
  *   {@link resolveZcodeCredentialStorePath}.
  * - @throws {ZcodePreflightError} When the selection is provably invalid.
  * - @remarks Skips silently when the model is empty (backend default), no config file exists, the
- *   model string is malformed (the wrapper would run the default anyway), the provider id is
- *   unknown, or the provider is known but its model list is empty (nothing to check against). For
- *   `account:*` providers, also verifies the wrapper can source the plan credential its
- *   runtime-header answer needs (see {@link assertZcodeAccountProviderServable}).
+ *   provider id is unknown, or the provider is known but its model list is empty (nothing to check
+ *   against). For `account:*` providers, also verifies the wrapper can source the plan credential
+ *   its runtime-header answer needs (see {@link assertZcodeAccountProviderServable}). Effort
+ *   validation defers to app-server unless the exact model has unambiguous declared reasoning
+ *   levels.
  */
 export function assertZcodeModelSelectable(
 	model: string,
@@ -346,7 +391,7 @@ export function assertZcodeModelSelectable(
 		return; // No configs on disk: cannot validate, do not block.
 	}
 
-	const { access, enabled, models } = buildZcodeModelCatalog(paths);
+	const { access, efforts, enabled, models } = buildZcodeModelCatalog(paths);
 	const providerId = trimmed.slice(0, slash);
 	const modelId = trimmed.slice(slash + 1);
 
@@ -374,9 +419,10 @@ export function assertZcodeModelSelectable(
 	}
 
 	const resolvedEffort = effort.trim();
-	if (resolvedEffort !== "" && !ZCODE_EFFORT_LEVELS.has(resolvedEffort) && knownIds.size > 0) {
+	const levels = efforts.get(trimmed);
+	if (resolvedEffort !== "" && levels !== undefined && !levels.includes(resolvedEffort)) {
 		throw new ZcodePreflightError(
-			`zcode reasoning effort "${resolvedEffort}" is not one of ${[...ZCODE_EFFORT_LEVELS].sort().join(", ")}.`,
+			`zcode reasoning effort "${resolvedEffort}" is not one of ${levels.join(", ")} for model "${trimmed}".`,
 		);
 	}
 }

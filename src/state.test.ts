@@ -64,7 +64,9 @@ describe("phase state", () => {
 				comments: [
 					{ body: "Sandcastle-Review: BLOCKED" },
 					{ body: "noise" },
-					{ body: "Sandcastle-Review: APPROVED" },
+					{ body: "## Review\r\n\r\n`Sandcastle-Review: APPROVED`\r\n\r\nDetails" },
+					{ body: "Quoting `Sandcastle-Review: BLOCKED` in prose" },
+					{ body: "Sandcastle-Review: BLOCKED`" },
 				],
 			}),
 		);
