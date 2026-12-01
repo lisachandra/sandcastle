@@ -8,8 +8,8 @@ express: batch composition and run order. This file is what a review prompt's "p
 
 Every open issue carries **exactly one** state label:
 
-| Label              | Meaning                                                                |
-| ------------------ | ---------------------------------------------------------------------- |
+| Label              | Meaning                                                                 |
+| ------------------ | ----------------------------------------------------------------------- |
 | `ready-for-agent`  | Sliced, scoped, and runnable by an AFK agent without further questions. |
 | `ready-for-human`  | Needs a person: a credential, a Studio/live run, a judgement call.      |
 | `wayfinder:<type>` | A decision to resolve, not code to write.                               |
@@ -24,7 +24,7 @@ Every open issue carries **exactly one** state label:
 
 ## Batch membership
 
-`ready-for-agent` makes an issue *runnable*; the manifest makes it *scheduled*.
+`ready-for-agent` makes an issue _runnable_; the manifest makes it _scheduled_.
 
 - `pnpm sandcastle queue add --issue <N> --sequence <batch>` registers it.
 - `--after <this-issue>` chains it directly after the member currently reviewing it; valid only
@@ -33,7 +33,7 @@ Every open issue carries **exactly one** state label:
   composed.
 - Human work (`ready-for-human`) never becomes a manifest entry, with one exception: a follow-up
   crucial to the running batch that carries a human question is registered into the batch tail so
-  the run halts there *by mechanism* rather than by hope.
+  the run halts there _by mechanism_ rather than by hope.
 
 ## Sub-issues and blockers
 
