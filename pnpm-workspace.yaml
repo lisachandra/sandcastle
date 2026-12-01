@@ -12,6 +12,12 @@ minimumReleaseAgeExclude:
 onlyBuiltDependencies:
     - unrs-resolver
 
+# The plugin pins @typescript-eslint/utils 8.39.0, whose flat-ESLint wrapper reads
+# `FlatESLint` off `eslint/use-at-your-own-risk` — removed in ESLint 10. 8.65.0
+# falls back to `ESLint`, so the oxlint jsPlugin loads again.
+overrides:
+    eslint-plugin-arrow-return-style-x>@typescript-eslint/utils: 8.65.0
+
 publicHoistPattern:
     - "*eslint*"
 

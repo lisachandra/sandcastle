@@ -1,0 +1,142 @@
+import { GLOB_EXCLUDE, GLOB_SRC, GLOB_TESTS } from "@isentinel/eslint-config";
+import { isentinel } from "@isentinel/eslint-config/oxlint";
+
+export default isentinel(
+	{
+		ignores: (originals) => [
+			...originals,
+			...GLOB_EXCLUDE,
+			".agents/**",
+			".diracrules/**",
+			".sandcastle/**",
+			".tmp/**",
+			".vscode/**",
+			// Shipped verbatim inside the published tarball; formatting them would ship churn.
+			"assets/**",
+			"coverage/**",
+			"dist/**",
+			"web/dist/**",
+		],
+		jsPlugins: [
+			{
+				name: "typescript-js",
+				specifier: "@typescript-eslint/eslint-plugin",
+			},
+		],
+		name: "sandcastle/options",
+		options: {
+			typeAware: false,
+		},
+		react: true,
+		roblox: false,
+		test: {
+			vitest: true,
+		},
+		type: "package",
+	},
+	/*
+	 * Baseline for source written before this preset existed. Every rule here fires on code that
+	 * predates the config, so fixing them is a separate change rather than a prerequisite for
+	 * adopting the preset. Remove an entry only once its violations are gone.
+	 */
+	{
+		files: [GLOB_SRC],
+		name: "sandcastle/baseline",
+		rules: {
+			// Import and call-shape style the package never adopted.
+			"@cspell/spellchecker": "off",
+			"antfu/no-top-level-await": "off",
+			"antfu/top-level-function": "off",
+			"arrow-style/arrow-return-style": "off",
+			"better-max-params/better-max-params": "off",
+			"comment-length/limit-multi-line-comments": "off",
+			"comment-length/limit-single-line-comments": "off",
+			"de-morgan/no-negated-conjunction": "off",
+			"e18e/prefer-array-from-map": "off",
+			"e18e/prefer-includes-over-regex-test": "off",
+			"e18e/prefer-static-collator": "off",
+			"e18e/prefer-static-regex": "off",
+			"eslint-js/id-length": "off",
+			"eslint-js/no-loop-func": "off",
+			"eslint/func-style": "off",
+			"eslint/max-lines": "off",
+			"eslint/max-lines-per-function": "off",
+			"eslint/no-console": "off",
+			"eslint/no-empty-function": "off",
+			"eslint/no-inline-comments": "off",
+			"eslint/no-useless-return": "off",
+			"eslint/object-shorthand": "off",
+			"import/newline-after-import": "off",
+			"jsdoc-js/check-param-names": "off",
+			"jsdoc-js/convert-to-jsdoc-comments": "off",
+			"jsdoc-js/informative-docs": "off",
+			"jsdoc-js/no-undefined-types": "off",
+			"jsdoc-js/require-description-complete-sentence": "off",
+			"jsdoc-js/require-template": "off",
+			"jsdoc/require-param": "off",
+			"jsdoc/require-returns": "off",
+			"node-js/prefer-global/buffer": "off",
+			"node-js/prefer-global/process": "off",
+			"oxc/no-barrel-file": "off",
+			// `pnpm lint` runs the oxfmt CLI over the tree already; the rule would only disagree with it.
+			"oxfmt/oxfmt": "off",
+			"perfectionist/sort-classes": "off",
+			"perfectionist/sort-interfaces": "off",
+			"perfectionist/sort-jsx-props": "off",
+			"perfectionist/sort-modules": "off",
+			"perfectionist/sort-objects": "off",
+			"perfectionist/sort-union-types": "off",
+			"promise/always-return": "off",
+			"sonar/cognitive-complexity": "off",
+			"sonar/no-duplicate-string": "off",
+			"sonar/no-inverted-boolean-check": "off",
+			"sonar/no-nested-conditional": "off",
+			"sonar/no-redundant-jump": "off",
+			"sonar/super-linear-regex": "off",
+			"style/multiline-comment-style": "off",
+			"style/padding-line-between-statements": "off",
+			"style/quotes": "off",
+			"typescript/no-non-null-assertion": "off",
+			"unicorn-js/name-replacements": "off",
+			"unicorn-js/no-break-in-nested-loop": "off",
+			"unicorn-js/no-declarations-before-early-exit": "off",
+			"unicorn-js/no-incorrect-template-string-interpolation": "off",
+			"unicorn-js/no-keyword-prefix": "off",
+			"unicorn-js/no-negated-array-predicate": "off",
+			"unicorn-js/no-unnecessary-string-trim": "off",
+			"unicorn-js/no-unreadable-for-of-expression": "off",
+			"unicorn-js/no-unreadable-new-expression": "off",
+			"unicorn-js/no-unused-properties": "off",
+			"unicorn-js/no-useless-coercion": "off",
+			"unicorn-js/prefer-array-from-map": "off",
+			"unicorn-js/prefer-global-number-constants": "off",
+			"unicorn-js/prefer-simple-condition-first": "off",
+			"unicorn-js/prefer-split-limit": "off",
+			"unicorn-js/prefer-string-repeat": "off",
+			"unicorn/no-await-expression-member": "off",
+			"unicorn/no-immediate-mutation": "off",
+			"unicorn/no-useless-undefined": "off",
+		},
+	},
+	/*
+	 * Specs assert through `node:assert`, which the preset's Vitest rules read as tests with no
+	 * assertions and titles that do not match the describe/it convention.
+	 */
+	{
+		files: GLOB_TESTS,
+		name: "sandcastle/test-baseline",
+		rules: {
+			"vitest/consistent-each-for": "off",
+			"vitest/consistent-test-filename": "off",
+			"vitest/consistent-test-it": "off",
+			"vitest/expect-expect": "off",
+			"vitest/no-conditional-in-test": "off",
+			"vitest/no-hooks": "off",
+			"vitest/prefer-describe-function-title": "off",
+			"vitest/prefer-expect-assertions": "off",
+			"vitest/prefer-importing-vitest-globals": "off",
+			"vitest/prefer-lowercase-title": "off",
+			"vitest/require-top-level-describe": "off",
+		},
+	},
+);
