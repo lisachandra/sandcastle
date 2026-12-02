@@ -44,14 +44,6 @@ Use **pnpm** (Node.js LTS, `gh`, `jq`, and `pnpm` managed via `mise.toml`).
 | Bump versions + changelogs       | `pnpm version`                |
 | Publish to npm + tag             | `pnpm release`                |
 
-## Commit Attribution
-
-AI commits MUST include:
-
-```text
-Co-Authored-By: ZCode [REDACTED_EMAIL]
-```
-
 ## Agent Workflow
 
 - Check matching GitHub issues and sub-issues in `lisachandra/sandcastle` when relevant.
@@ -72,9 +64,3 @@ Co-Authored-By: ZCode [REDACTED_EMAIL]
 - `src/test-suite.test.ts` guards that `scripts.test` and `scripts["test:coverage"]` invoke
   `vitest run` by glob and never enumerate individual test files.
 - Report exact tests/tools run and any blockers.
-
-## Owner
-
-**lisachandra** <[REDACTED_EMAIL]>
-GitHub: https://github.com/lisachandra/sandcastle
-License: MIT
