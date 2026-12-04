@@ -39,6 +39,9 @@ const FATAL_ERROR_PATTERNS: ReadonlyArray<RegExp> = [
 	/provider registry/,
 	/unknown model/,
 	/model[ _-]not[ _-]?found/,
+	// zcode refuses an effort the model does not register, and refuses it again on every retry.
+	/reasoning effort "[^"]*" is not supported/,
+	/reasoning level is required/,
 	// Environment/setup failures that would repeat on every attempt.
 	/binary not found/,
 	/无法定位/,
@@ -90,17 +93,30 @@ function resolveDefaultMaxRetries(): number {
 }
 
 /**
+ * Lines the zcode wrapper prints at the start of every attempt, before anything can go wrong: its
+ * environment and subagent banners and the session id and heartbeat events. They say nothing about
+ * why an attempt failed, yet they lead its stderr, so left in they take every slot of the summary.
+ */
+const SUMMARY_NOISE_PATTERNS: ReadonlyArray<RegExp> = [
+	/^zcode-wrapper: (?:injecting|denying subagent tools) /,
+	/^\{"type":"(?:keep-alive|session_id)"/,
+];
+
+/**
  * Bounded error detail for the retry log. Agent failures carry the real cause on later lines (the
  * first line is often just "zcode exited with code 1:"), so the summary keeps the leading lines up
- * to a small cap instead of one.
+ * to a small cap instead of one. Wrapper banners are skipped so the cap is spent on the cause; an
+ * error made of nothing else keeps them rather than logging an empty line.
  */
 function errorSummary(err: unknown): string {
-	const summary = String(err)
+	const lines = String(err)
 		.split("\n")
 		.map((line) => line.trim())
-		.filter((line) => line !== "")
-		.slice(0, 4)
-		.join(" | ");
+		.filter((line) => line !== "");
+	const informative = lines.filter(
+		(line) => !SUMMARY_NOISE_PATTERNS.some((pattern) => pattern.test(line)),
+	);
+	const summary = (informative.length > 0 ? informative : lines).slice(0, 4).join(" | ");
 	return summary.length > 400 ? `${summary.slice(0, 397)}...` : summary;
 }
 

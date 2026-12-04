@@ -13,9 +13,10 @@ type StreamEvent = ReturnType<AgentProvider["parseStreamLine"]>[number];
  * - @param model - Model id passed to the wrapper as `--model`; whitespace-only means "let zcode
  *   choose".
  * - @param options.effort - Reasoning effort, forwarded as `--reasoning-effort` when set and
- *   non-empty. zcode registers its own level names (`low|high|max` for glm/deepseek); callers are
- *   expected to have mapped the workflow level through `resolveBackendEffort`, which turns `xhigh`
- *   into `high` here.
+ *   non-empty. zcode registers its own level names per model (`low|high|max` for glm/deepseek,
+ *   `xhigh|max` for claude-sonnet-5-5); callers are expected to have mapped the workflow level
+ *   through `resolveBackendEffort`, which keeps `xhigh` for a model that declares it and otherwise
+ *   turns it into `high`.
  * - @param options.scope - Marker scope for the session store; supplying it is what enables resume.
  * - @returns A provider that speaks the zcode wrapper's flat JSONL stream.
  * - @remarks The command runs `assets/zcodeWrapper.mjs` under `node`, because the wrapper speaks the

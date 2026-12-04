@@ -8,6 +8,7 @@ import {
 	assertZcodeAccountProviderServable,
 	assertZcodeModelSelectable,
 	buildZcodeModelCatalog,
+	declaredZcodeEfforts,
 	resolveZcodeCredentialStorePath,
 	ZcodePreflightError,
 } from "./zcode-preflight.js";
@@ -35,9 +36,13 @@ const PROVIDER_ID = "71fe3b98-87e8-4798-ac98-8985c12de697";
 const START_PLAN_ID = "account:zai-start-plan";
 const INDIVIDUAL_PLAN_ID = "account:zai-individual-coding-plan";
 
-function configWithProviders(providerModelRules: Array<unknown> = []): unknown {
+function configWithProviders(
+	providerModelRules: Array<unknown> = [],
+	modelConfigRules?: unknown,
+): unknown {
 	return {
 		config: {
+			...(modelConfigRules !== undefined ? { modelConfigRules } : {}),
 			providerConfigRules: {
 				providerModelRules,
 				providerRules: [
@@ -47,6 +52,7 @@ function configWithProviders(providerModelRules: Array<unknown> = []): unknown {
 								"th/glm-5.3-flash",
 								"th/deepseek-v4.1-flash",
 								"codex/gpt-6.2-sol",
+								"claude/claude-sonnet-5-5",
 							],
 						},
 						enabled: true,
@@ -184,6 +190,68 @@ describe("zcode model/effort preflight", () => {
 				writeConfig(configWithProviders([modelRule(deepseek, ["medium"])])),
 			]),
 		);
+	});
+
+	test("reads reasoning levels declared under config.modelConfigRules", () => {
+		/*
+		 * Installed provider configs put per-model levels here rather than under
+		 * `providerConfigRules`; ignoring this location left every effort unchecked.
+		 */
+		const sonnet = "claude/claude-sonnet-5-5";
+		const paths = [
+			writeConfig(
+				configWithProviders([], {
+					providerModelRules: [
+						{
+							config: {
+								optionSpecs: { reasoningLevel: { values: ["xhigh", "max"] } },
+							},
+							modelId: sonnet,
+							providerId: PROVIDER_ID,
+						},
+					],
+				}),
+			),
+		];
+		assert.doesNotThrow(() =>
+			assertZcodeModelSelectable(`${PROVIDER_ID}/${sonnet}`, "xhigh", paths),
+		);
+		assert.throws(
+			() => assertZcodeModelSelectable(`${PROVIDER_ID}/${sonnet}`, "high", paths),
+			/high.*not one of max, xhigh/,
+		);
+	});
+
+	test("declaredZcodeEfforts returns the sorted levels a model declares", () => {
+		const sonnet = "claude/claude-sonnet-5-5";
+		const paths = [
+			writeConfig(
+				configWithProviders([], {
+					providerModelRules: [
+						{
+							config: {
+								optionSpecs: { reasoningLevel: { values: ["xhigh", "max"] } },
+							},
+							modelId: sonnet,
+							providerId: PROVIDER_ID,
+						},
+					],
+				}),
+			),
+		];
+		assert.deepEqual(declaredZcodeEfforts(`${PROVIDER_ID}/${sonnet}`, paths), ["max", "xhigh"]);
+		assert.deepEqual(declaredZcodeEfforts(` ${PROVIDER_ID}/${sonnet} `, paths), [
+			"max",
+			"xhigh",
+		]);
+	});
+
+	test("declaredZcodeEfforts is undefined when nothing is declared for the model", () => {
+		const paths = [writeConfig(configWithProviders())];
+		// Registered, but its levels come from the template: app-server decides.
+		assert.equal(declaredZcodeEfforts(`${PROVIDER_ID}/th/glm-5.3-flash`, paths), undefined);
+		assert.equal(declaredZcodeEfforts("unknown-provider/whatever", paths), undefined);
+		assert.equal(declaredZcodeEfforts(`${PROVIDER_ID}/th/glm-5.3-flash`, []), undefined);
 	});
 
 	test("skips the empty model (backend default applies)", () => {

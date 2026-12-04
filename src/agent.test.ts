@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "vitest";
 
 import { createAgent, diracAgent, fetchIssueLabels, resolveBackendEffort } from "./agent.js";
 import { io, packageRoot } from "./runtime.js";
-import { registerTestHooks, stubExecSync } from "./test-helpers.js";
+import { registerTestHooks, stubExecSync, tmpRoot, withEnv } from "./test-helpers.js";
 import type { AgentBackend } from "./types.js";
 
 registerTestHooks();
@@ -127,6 +127,18 @@ describe("diracAgent", () => {
 		assert.equal(resolveBackendEffort("max"), "xhigh");
 		assert.equal(resolveBackendEffort("high", "dirac"), "high");
 	});
+
+	test("resolveBackendEffort keeps xhigh only for a zcode model that declares it", () => {
+		// claude-sonnet-5-5 registers xhigh|max, so lowering xhigh to high would be refused.
+		assert.equal(resolveBackendEffort("xhigh", "zcode", ["max", "xhigh"]), "xhigh");
+		assert.equal(resolveBackendEffort("max", "zcode", ["max", "xhigh"]), "max");
+		// glm/deepseek register low|high|max, so xhigh still maps down to high.
+		assert.equal(resolveBackendEffort("xhigh", "zcode", ["high", "low", "max"]), "high");
+		assert.equal(resolveBackendEffort("xhigh", "zcode", []), "high");
+		// Declared levels are a zcode concern; other backends keep their own mapping.
+		assert.equal(resolveBackendEffort("max", "pi", ["max", "xhigh"]), "xhigh");
+		assert.equal(resolveBackendEffort("max", "dirac", ["xhigh"]), "max");
+	});
 });
 
 describe("createAgent", () => {
@@ -189,6 +201,87 @@ describe("createAgent", () => {
 
 		createAgent("copilot", "m", "max", MARKER);
 		assert.equal(receivedEffort, "high");
+	});
+
+	describe("zcode effort against the levels the model declares", () => {
+		const providerId = "71fe3b98-87e8-4798-ac98-8985c12de697";
+		const sonnet = `${providerId}/claude/claude-sonnet-5-5`;
+		const glm = `${providerId}/th/glm-5.3-flash`;
+
+		/** Writes a personal provider config and points the preflight at it alone. */
+		function withProviderConfig(run: () => void): void {
+			const dir = join(tmpRoot, "agent-zcode-effort");
+			mkdirSync(dir, { recursive: true });
+			const personal = join(dir, "provider_config.json");
+			const modelRule = (modelId: string, values: Array<string>) => ({
+				config: { optionSpecs: { reasoningLevel: { values } } },
+				modelId,
+				providerId,
+			});
+			writeFileSync(
+				personal,
+				JSON.stringify({
+					config: {
+						// Installed configs declare per-model levels here, not under providerConfigRules.
+						modelConfigRules: {
+							providerModelRules: [
+								modelRule("claude/claude-sonnet-5-5", ["xhigh", "max"]),
+								modelRule("th/glm-5.3-flash", ["low", "high", "max"]),
+							],
+						},
+						providerConfigRules: {
+							providerRules: [
+								{
+									config: {
+										personalModelIds: [
+											"claude/claude-sonnet-5-5",
+											"th/glm-5.3-flash",
+										],
+									},
+									enabled: true,
+									providerId,
+								},
+							],
+						},
+					},
+				}),
+				"utf-8",
+			);
+
+			withEnv(
+				{
+					ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: join(dir, "absent-builtin.json"),
+					ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: personal,
+				},
+				run,
+			);
+		}
+
+		const commandFor = (model: string, effort: string): string =>
+			createAgent("zcode", model, effort, MARKER).buildPrintCommand({
+				dangerouslySkipPermissions: false,
+				prompt: "p",
+			}).command;
+
+		test("keeps xhigh for a model that registers xhigh and max", () => {
+			withProviderConfig(() => {
+				assert.match(commandFor(sonnet, "xhigh"), /--reasoning-effort\S*\s+\S*xhigh/);
+			});
+		});
+
+		test("lowers xhigh to high for a model that registers low, high and max", () => {
+			withProviderConfig(() => {
+				const command = commandFor(glm, "xhigh");
+				assert.match(command, /--reasoning-effort\S*\s+\S*high/);
+				assert.doesNotMatch(command, /xhigh/);
+			});
+		});
+
+		test("rejects an effort the model does not register before any run starts", () => {
+			withProviderConfig(() => {
+				assert.throws(() => commandFor(sonnet, "high"), /high.*not one of max, xhigh/);
+			});
+		});
 	});
 });
 

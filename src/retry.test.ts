@@ -22,6 +22,26 @@ describe("fatal provider error detection", () => {
 		assert.equal(isFatalProviderError("无法定位 CLI ZCode Built-in Provider Config"), true);
 	});
 
+	test("isFatalProviderError matches an effort the zcode model does not register", () => {
+		// The text issue #748 retried on forever, as it reaches the retry loop.
+		assert.equal(
+			isFatalProviderError(
+				new Error(
+					[
+						"zcode exited with code 1:",
+						"zcode-wrapper: injecting ZCODE_MODEL_RETRY_MAX_RETRIES=100000 (set the env to override)",
+						'zcode-wrapper: session/setModel failed: session/setModel: Reasoning effort "high" is not supported by 71fe3b98-87e8-4798-ac98-8985c12de697/claude/claude-sonnet-5-5',
+					].join("\n"),
+				),
+			),
+			true,
+		);
+		assert.equal(
+			isFatalProviderError("session/setModel: Reasoning level is required for prov/model-m"),
+			true,
+		);
+	});
+
 	test("isFatalProviderError treats transient provider failures as retryable", () => {
 		assert.equal(isFatalProviderError("boom"), false);
 		assert.equal(isFatalProviderError("HTTP 429 too many requests"), false);
@@ -110,6 +130,71 @@ describe("phase retry", () => {
 
 		const summary = logged.find((line) => line.includes("session/resume failed"));
 		assert.ok(summary !== undefined, `no multi-line summary in ${JSON.stringify(logged)}`);
+	});
+
+	test("the retry log skips the wrapper banners that lead every failed attempt", async () => {
+		/*
+		 * The stderr of every zcode attempt opens with the same banner lines, so a summary of the
+		 * first few lines never reached the cause: issue #748 retried with only banners logged.
+		 */
+		process.env.SANDCASTLE_PHASE_MAX_RETRIES = "1";
+		io.sleep = async () => {};
+
+		const logged: Array<string> = [];
+		const original = console.warn;
+		console.warn = (...args: Array<unknown>) => {
+			logged.push(args.join(" "));
+		};
+
+		try {
+			await assert.rejects(async () =>
+				runPhaseWithRetry(async () => {
+					throw new Error(
+						[
+							"zcode exited with code 1:",
+							"zcode-wrapper: injecting ZCODE_MODEL_RETRY_MAX_RETRIES=100000 (set the env to override)",
+							"zcode-wrapper: denying subagent tools (Agent, Task) on this session and turn",
+							'{"type":"session_id","sessionId":"sess_x"}',
+							"zcode-wrapper: session/resume failed: Invalid params",
+						].join("\n"),
+					);
+				}, "review"),
+			);
+		} finally {
+			console.warn = original;
+		}
+
+		const summary = logged.find((line) => line.includes("session/resume failed"));
+		assert.ok(summary !== undefined, `cause missing from ${JSON.stringify(logged)}`);
+		assert.doesNotMatch(summary, /injecting|denying subagent|session_id/);
+	});
+
+	test("the retry log keeps the banners when they are all an error has to say", async () => {
+		process.env.SANDCASTLE_PHASE_MAX_RETRIES = "1";
+		io.sleep = async () => {};
+
+		const logged: Array<string> = [];
+		const original = console.warn;
+		console.warn = (...args: Array<unknown>) => {
+			logged.push(args.join(" "));
+		};
+
+		try {
+			await assert.rejects(async () =>
+				runPhaseWithRetry(async () => {
+					throw new Error(
+						"zcode-wrapper: injecting ZCODE_MODEL_RETRY_MAX_RETRIES=100000 (set the env to override)",
+					);
+				}, "review"),
+			);
+		} finally {
+			console.warn = original;
+		}
+
+		assert.ok(
+			logged.some((line) => line.includes("injecting ZCODE_MODEL_RETRY_MAX_RETRIES")),
+			`summary was empty: ${JSON.stringify(logged)}`,
+		);
 	});
 
 	test("fatal errors rethrow immediately without sleeping", async () => {

@@ -19,7 +19,7 @@ import { diracProvider } from "./providers/dirac.js";
 import { withMarkerCompletion } from "./providers/marker.js";
 import { opencodeProvider } from "./providers/opencode.js";
 import { piProvider } from "./providers/pi.js";
-import { assertZcodeModelSelectable } from "./providers/zcode-preflight.js";
+import { assertZcodeModelSelectable, declaredZcodeEfforts } from "./providers/zcode-preflight.js";
 import { zcodeProvider } from "./providers/zcode.js";
 import type { AgentBackend, SandcastleEffort } from "./types.js";
 
@@ -35,17 +35,26 @@ export { zcodeProvider as zcodeAgent } from "./providers/zcode.js";
  * Backend effort levels. "max" is a first-class level in dirac (see
  * `OPENAI_REASONING_EFFORT_OPTIONS` in dirac's `src/shared/storage/types.ts`) and is forwarded
  * untouched to dirac/claude-code/zcode. Backends whose CLIs cap out at "xhigh" (pi, codex) map
- * "max" down to "xhigh". zcode additionally only accepts the zcode-native levels a model registers
- * (`low|high|max` for glm/deepseek), so "xhigh" maps down to "high" there.
+ * "max" down to "xhigh". zcode additionally only accepts the levels each model registers
+ * (`low|high|max` for glm/deepseek, `xhigh|max` for claude-sonnet-5-5), so "xhigh" survives only
+ * for a model that declares it in `zcodeLevels` and maps down to "high" everywhere else.
  */
-export function resolveBackendEffort(effort: string, backend?: AgentBackend): SandcastleEffort {
+export function resolveBackendEffort(
+	effort: string,
+	backend?: AgentBackend,
+	zcodeLevels?: ReadonlyArray<string>,
+): SandcastleEffort {
 	if (backend === "zcode") {
 		if (effort === "max") {
 			return "max";
 		}
 
-		// zcode has no "xhigh" thought level; glm/deepseek-class models accept "high".
-		return effort === "xhigh" ? "high" : (effort as SandcastleEffort);
+		// Without a declared "xhigh" the model is glm/deepseek-class, which accepts "high" instead.
+		if (effort === "xhigh") {
+			return zcodeLevels?.includes("xhigh") === true ? "xhigh" : "high";
+		}
+
+		return effort as SandcastleEffort;
 	}
 
 	if (effort !== "max") {
@@ -80,7 +89,9 @@ export function resolveBackendEffort(effort: string, backend?: AgentBackend): Sa
  *
  *   `zcode` is checked before its provider is built: {@link assertZcodeModelSelectable} rejects a
  *   model the configured provider catalogs do not offer, so a typo fails before a run rather than
- *   inside one.
+ *   inside one. Its effort is resolved against the levels that model declares
+ *   ({@link declaredZcodeEfforts}), so `xhigh` reaches a model that registers it instead of being
+ *   lowered to a `high` the model would refuse when its session is resumed.
  */
 export function createAgent(
 	backend: AgentBackend,
@@ -88,12 +99,16 @@ export function createAgent(
 	effort: string,
 	markerPath: string,
 	options?: {
+		onMissingMarker?: () => void;
 		/** Marker scope for the session store; enables resume for dirac/zcode. */
 		scope?: string;
-		onMissingMarker?: () => void;
 	},
 ): AgentProvider {
-	const resolvedEffort = resolveBackendEffort(effort, backend);
+	const resolvedEffort = resolveBackendEffort(
+		effort,
+		backend,
+		backend === "zcode" ? declaredZcodeEfforts(model) : undefined,
+	);
 	let inner: AgentProvider;
 	switch (backend) {
 		case "claude-code": {

@@ -100,6 +100,10 @@ interface ProviderModelRule {
 
 interface ProviderConfig {
 	config?: {
+		modelConfigRules?: {
+			manualProviderModelRules?: unknown;
+			providerModelRules?: unknown;
+		};
 		providerConfigRules?: {
 			builtinProviderModelRules?: unknown;
 			manualProviderModelRules?: unknown;
@@ -207,10 +211,18 @@ export function buildZcodeModelCatalog(paths: Array<string>): {
 		}
 
 		const rules = parsed.config?.providerConfigRules ?? {};
+		/*
+		 * Installed provider configs declare per-model reasoning levels under
+		 * `config.modelConfigRules`; the `providerConfigRules` locations are still read for
+		 * configs that put them there.
+		 */
+		const modelRules = parsed.config?.modelConfigRules ?? {};
 		for (const rule of [
 			rules.builtinProviderModelRules,
 			rules.manualProviderModelRules,
 			rules.providerModelRules,
+			modelRules.manualProviderModelRules,
+			modelRules.providerModelRules,
 		].flat()) {
 			if (typeof rule !== "object" || rule === null) {
 				continue;
@@ -272,6 +284,22 @@ export function buildZcodeModelCatalog(paths: Array<string>): {
 	}
 
 	return { access, efforts, enabled, models };
+}
+
+/**
+ * - The reasoning levels a zcode model declares in the provider configs.
+ * - @param model - Full model id as sandcastle passes it, `providerId/modelId`.
+ * - @param paths - Config files to read; defaults to {@link resolveZcodeProviderConfigPaths}.
+ * - @returns The sorted declared levels, or undefined when the model declares none, its declarations
+ *   disagree, or no config can be read.
+ * - @remarks A model that inherits its levels from a template declares nothing locally, so undefined
+ *   means "app-server decides", never "the model has no levels".
+ */
+export function declaredZcodeEfforts(
+	model: string,
+	paths: Array<string> = resolveZcodeProviderConfigPaths(),
+): undefined | Array<string> {
+	return buildZcodeModelCatalog(paths).efforts.get(model.trim());
 }
 
 /**
