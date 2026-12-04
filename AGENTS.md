@@ -46,6 +46,7 @@ Use **pnpm** (Node.js LTS, `gh`, `jq`, and `pnpm` managed via `mise.toml`).
 
 ## Agent Workflow
 
+- **Branch policy:** ALWAYS work on local `main` in the primary checkout; do not create task branches unless explicitly requested or required by higher-priority tooling. Merge any required task branch back into local `main` before handoff. Sandcastle-managed issue/integration worktrees retain their assigned branches. Never switch a managed worktree to `main` or discard unrelated changes. Pushing still requires explicit authorization.
 - Check matching GitHub issues and sub-issues in `lisachandra/sandcastle` when relevant.
 - Every open issue carries **exactly one state label**: `ready-for-agent`, `ready-for-human`, or
   `wayfinder:<type>` (`wayfinder:map`, `wayfinder:grilling`, `wayfinder:research`,
