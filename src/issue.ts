@@ -4,19 +4,12 @@
  * dispatches it with bounded concurrency.
  */
 
-import {
-	type AgentStreamEvent,
-	type LoggingOption,
-	Output,
-	type SandboxRunOptions,
-	type SandboxRunResult,
-} from "@ai-hero/sandcastle";
+import { Output, type SandboxRunOptions, type SandboxRunResult } from "@ai-hero/sandcastle";
 
 import { existsSync, mkdirSync } from "node:fs";
 import { resolve as pathResolve } from "node:path";
 import { z } from "zod";
 
-import { createAgent } from "./agent.js";
 import type { SetupOutput } from "./config.js";
 import { phaseNames } from "./config.js";
 import {
@@ -34,18 +27,14 @@ import {
 	resolveCommit,
 } from "./git.js";
 import { issueMetadata } from "./issue-metadata.js";
-import { clearMarker, markerExists, markerPath } from "./markers.js";
+import { markerPath } from "./markers.js";
 import { runPhase } from "./phase.js";
-import { completionPromptArgs } from "./prompts/completion.js";
 import { queueRulesForPrompt } from "./prompts/queue.js";
 import { setupNoteFor } from "./prompts/setup-note.js";
 import { skillsForPrompt } from "./prompts/skills.js";
-import { saveSession } from "./providers/session-store.js";
 import { locateIssue, readQueueManifest } from "./queue/manifest.js";
 import { ConfigReloader, launchSelection, watchStep } from "./reload.js";
-import { runPhaseWithRetry } from "./retry.js";
 import { config, io, logsDir, plansDir, stateDir, worktreePathForBranch } from "./runtime.js";
-import { runSessioned } from "./session-resume.js";
 import {
 	assertCommitSigned,
 	readCommitSigningPolicy,
@@ -867,7 +856,7 @@ export async function runSingleIssue(
 				options?.ignoreSetup,
 				options?.skipSetup,
 				baseRef,
-				{ emit: options?.emit, output: options?.setupOutput },
+				{ emit: options?.emit, output: options?.setupOutput, logPath },
 			);
 
 			/*
@@ -927,75 +916,37 @@ export async function runAll(
 ): Promise<void> {
 	console.log("Planning: analysing open issues for dependencies...\n");
 	const marker = markerPath("planner");
-	clearMarker(marker);
 
 	const plannerStep = steps?.planner ?? {
 		agentBackend,
 		effort: effort as ResolvedAgentStep["effort"],
 		model,
 	};
-	const planResult = await runPhaseWithRetry(
-		() =>
-			runSessioned(
-				{ backend: plannerStep.agentBackend, scope: "planner" },
-				({ capture, resumed }) =>
-					io.run({
-						agent: createAgent(
-							plannerStep.agentBackend,
-							plannerStep.model,
-							plannerStep.effort,
-							marker,
-							{
-								scope: "planner",
-							},
-						),
-						maxIterations: 1,
-						name: "planner",
-						output: Output.object({ schema: PlanSchema, tag: "plan" }),
-						promptArgs: {
-							...completionPromptArgs(marker, {
-								before: "the `<plan>` block is printed",
-							}),
-							READY_LABEL: config.labels.readyForAgent,
-							SETUP_NOTE: "",
-						},
-						promptFile: config.prompts.planAll,
-						...(resumed !== undefined ? { resumeSession: resumed.sessionId } : {}),
-						...(capture !== undefined
-							? {
-									logging: {
-										type: "file",
-										onAgentStreamEvent: (event: AgentStreamEvent): void => {
-											if (event.type !== "raw") {
-												return;
-											}
-
-											capture.onStreamLine(event.line);
-											const sessionId = capture.sessionId();
-											if (sessionId !== undefined) {
-												// Write-through: durable before the first turn completes.
-												saveSession("planner", {
-													backend: plannerStep.agentBackend,
-													sessionId,
-												});
-											}
-										},
-										path: pathResolve(logsDir, "planner.log"),
-										verbose: true,
-									} satisfies LoggingOption,
-								}
-							: {}),
-						sandbox: sandboxProvider,
-					}),
-			),
-		"planner",
-	);
-
-	if (!markerExists(marker)) {
-		throw new Error("Planner finished without a completion marker.");
+	let planOutput: z.infer<typeof PlanSchema> | undefined;
+	await runPhase("planner", () => ({
+		completionContext: { before: "the validated <plan> block is printed" },
+		logPath: pathResolve(logsDir, "planner.log"),
+		marker,
+		name: "planner",
+		promptArgs: { READY_LABEL: config.labels.readyForAgent, SETUP_NOTE: "" },
+		promptFile: config.prompts.planAll,
+		run: async (options) => {
+			const result = await io.run({
+				...options,
+				output: Output.object({ schema: PlanSchema, tag: "plan" }),
+				sandbox: sandboxProvider,
+			});
+			planOutput = PlanSchema.parse(result.output);
+			return result;
+		},
+		scope: "planner",
+		selection: plannerStep,
+	}));
+	if (!planOutput) {
+		throw new Error("Planner completed without validated structured output.");
 	}
 
-	const { issues } = planResult.output;
+	const { issues } = planOutput;
 
 	if (issues.length === 0) {
 		console.log("No unblocked issues to work on.");
@@ -1024,7 +975,7 @@ export async function runAll(
 		(async () => {
 			for (;;) {
 				const issue = queue.shift();
-				if (issue === undefined || issue === "") {
+				if (issue === undefined) {
 					break;
 				}
 

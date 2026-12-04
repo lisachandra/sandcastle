@@ -136,6 +136,8 @@ export interface PhaseRecord {
 }
 
 export interface PhaseState {
+	/** Reviewed execution group; its shared worktree must not be cleaned per issue. */
+	group?: { batch: string; head: string; id: string; worktree: string };
 	base?: { commit: string; ref: string };
 	branch: string;
 	effort: string;

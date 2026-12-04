@@ -94,6 +94,7 @@ export interface CliOptions {
 	 * leaves it to `agents.singleSession`.
 	 */
 	readonly singleSession?: boolean;
+	readonly grouped?: boolean;
 
 	readonly queueKeepEntries?: boolean;
 	/**
@@ -248,6 +249,7 @@ interface ParsedArgState {
 	sequentialIssues: Array<string>;
 	setupOutput: undefined | SetupOutput;
 	singleSession: boolean | undefined;
+	grouped: boolean | undefined;
 	skipSetup: boolean;
 	status: boolean;
 	/**
@@ -336,6 +338,7 @@ function createParsedArgState(): ParsedArgState {
 		sequentialIssues: [],
 		setupOutput: undefined,
 		singleSession: undefined,
+		grouped: undefined,
 		skipSetup: false,
 		status: false,
 		stepOverrides: {},
@@ -880,6 +883,12 @@ const booleanArgHandlers: Record<string, (state: ParsedArgState) => void> = {
 		state.landRecompose = true;
 	},
 
+	"--grouped": (state) => {
+		state.grouped = true;
+	},
+	"--no-grouped": (state) => {
+		state.grouped = false;
+	},
 	"--no-single-session": (state) => {
 		state.singleSession = false;
 	},
@@ -1017,6 +1026,24 @@ function finalizeParsedArgs(state: ParsedArgState): CliOptions {
 	 * here rather than alongside the queue rules, because `--issue` is not a queue command, and
 	 * skipped for `--help` like every other requirement check.
 	 */
+	const grouped = state.grouped ?? config.execution.mode === "grouped";
+	if (grouped && !state.help) {
+		if (state.command !== "queue" || state.queueSubcommand !== "run") {
+			if (state.grouped === true) {
+				throw new Error("--grouped requires queue run");
+			}
+		} else if (
+			state.phase !== undefined ||
+			state.force !== undefined ||
+			state.singleSession === false ||
+			state.worktree !== undefined ||
+			state.noResume
+		) {
+			throw new Error(
+				"Grouped execution requires resume, all phases, and a runner-owned shared worktree; drop --phase, --force, --no-single-session, --worktree, and --no-resume",
+			);
+		}
+	}
 	if (state.singleSession === true && state.phase !== undefined && !state.help) {
 		throw new Error(
 			`--phase ${state.phase} runs one phase in isolation; drop it to chain all three with --single-session.`,
@@ -1480,6 +1507,7 @@ function finalizeParsedArgs(state: ParsedArgState): CliOptions {
 		sequentialIssues: state.sequentialIssues,
 		setupOutput: state.setupOutput,
 		singleSession: state.singleSession,
+		grouped: state.grouped,
 		skipSetup: state.skipSetup,
 		status: state.status,
 		stepOverrides: state.steps,

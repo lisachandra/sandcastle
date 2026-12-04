@@ -9,6 +9,30 @@ import { registerTestHooks, tmpRoot } from "./test-helpers.js";
 registerTestHooks();
 
 describe("config loading", () => {
+	test("execution grouping defaults are opt-in and size limits are validated", () => {
+		const defaults = loadConfig(join(tmpRoot, "group-defaults"));
+		assert.deepEqual(defaults.execution, { mode: "issue", groupSize: { target: 12, max: 20 } });
+		const configured = loadFrom("group-configured", [
+			'export default { execution: { mode: "grouped", groupSize: { target: 8, max: 16 } } };',
+		]);
+		assert.deepEqual(configured.execution, {
+			mode: "grouped",
+			groupSize: { target: 8, max: 16 },
+		});
+		assert.throws(
+			() =>
+				loadFrom("group-invalid-range", [
+					"export default { execution: { groupSize: { target: 21, max: 20 } } };",
+				]),
+			/must not exceed/,
+		);
+		assert.throws(() =>
+			loadFrom("group-invalid-zero", [
+				"export default { execution: { groupSize: { target: 0 } } };",
+			]),
+		);
+	});
+
 	test("loadConfig uses defaults when no config file exists", () => {
 		const dir = join(tmpRoot, "config-defaults");
 		mkdirSync(dir, { recursive: true });

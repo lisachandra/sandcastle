@@ -19,6 +19,12 @@ import { resolve as pathResolve } from "node:path";
 
 import type { CliOptions } from "../cli.js";
 import {
+	assertGroupCheckpoints,
+	type GroupLedger,
+	readGroup,
+	writeGroup,
+} from "../execution/ledger.js";
+import {
 	dirtyPaths,
 	git,
 	gitTry,
@@ -48,6 +54,8 @@ export interface IssueWorktreeCandidate {
 	path: string;
 	/** Why it was selected, e.g. "closed" or "review APPROVED". */
 	reason: string;
+	/** Shared execution group; selected once, never once per member. */
+	group?: GroupLedger;
 }
 
 /** One integration worktree selected for removal. */
@@ -179,6 +187,53 @@ export function selectIssueWorktrees({
 	const { batch } = selections;
 
 	for (const worktree of worktrees) {
+		const groupId = /^sandcastle\/group-(.+)$/u.exec(worktree.branch ?? "")?.[1];
+		if (groupId !== undefined) {
+			const group = readGroup(groupId);
+			if (!group || !samePath(worktreePathForBranch(group.branch), worktree.path)) {
+				kept.push({ path: worktree.path, reason: "not a registered execution group path" });
+				continue;
+			}
+			if (batch !== undefined && batch !== group.batch) {
+				continue;
+			}
+			const members = group.plan?.issues.map((member) => member.issue) ?? [];
+			const ready =
+				group.status === "published" &&
+				members.length > 0 &&
+				members.every(
+					(member) => isComplete(member) && reviewMarker(member) === "APPROVED",
+				);
+			const reason = ready
+				? removalReason({
+						closed: members.every(
+							(member) => live.issues.get(member)?.state === "CLOSED",
+						),
+						landed: true,
+						selections,
+						stale: members.every(
+							(member) => locateIssue(manifest, member) === undefined,
+						),
+					})
+				: undefined;
+			if (!reason || selections.dropBranch) {
+				kept.push({
+					path: worktree.path,
+					reason: selections.dropBranch
+						? "group compatibility refs must be retained"
+						: "execution group is unfinished or not approved",
+				});
+			} else {
+				remove.push({
+					batch: group.batch,
+					issue: members[0]!,
+					path: worktree.path,
+					reason,
+					group,
+				});
+			}
+			continue;
+		}
 		const issue = issueOfWorktree(worktree.branch);
 		if (issue === undefined) {
 			continue;
@@ -309,11 +364,39 @@ export function removeIssueWorktree(
 	candidate: IssueWorktreeCandidate,
 	selections: CleanSelections,
 ): string {
-	const blocked = removable(candidate.path, options.force === true);
+	const blocked = removable(candidate.path, candidate.group ? false : options.force === true);
 	if (blocked !== undefined) {
-		return `  ⏭ Kept #${candidate.issue}: ${blocked}; pass --force to remove it anyway.`;
+		return candidate.group
+			? `  ⏭ Kept execution group ${candidate.group.id}: ${blocked}; resolve the shared worktree before cleanup.`
+			: `  ⏭ Kept #${candidate.issue}: ${blocked}; pass --force to remove it anyway.`;
 	}
 
+	if (candidate.group) {
+		const group = readGroup(candidate.group.id);
+		if (
+			!group ||
+			group.status !== "published" ||
+			assertGroupCheckpoints(group, "review") !== group.reviewHead
+		) {
+			throw new Error("Group review changed; refusing cleanup");
+		}
+		const members = group.plan!.issues.map((member) => member.issue);
+		if (
+			!members.every(
+				(member) => isIssueComplete(member) && getLatestReviewMarker(member) === "APPROVED",
+			)
+		) {
+			throw new Error("Group member approval changed; refusing cleanup");
+		}
+		if (selections.pushAndDelete) {
+			git(["push", "--atomic", "origin", group.branch, ...members.map(issueBranch)]);
+		}
+		removeWorktree(candidate.path, { force: true });
+		group.cleanupPending = false;
+		group.status = "cleaned";
+		writeGroup(group);
+		return `  ⌫ Removed execution group ${group.id} worktree once (${candidate.reason})`;
+	}
 	const branch = issueBranch(candidate.issue);
 	let pushed = "";
 	if (selections.pushAndDelete) {

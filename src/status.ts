@@ -20,8 +20,8 @@ export function printStatus(
 	steps?: Record<AgentPhaseName, ResolvedAgentStep>,
 ): void {
 	const branchName = issueBranch(issueNumber);
-	const worktreePath = worktree ?? worktreePathForBranch(branchName);
 	const state = readState(issueNumber);
+	const worktreePath = worktree ?? state?.group?.worktree ?? worktreePathForBranch(branchName);
 
 	// Fetch issue title.
 	const issueTitle = issueMetadata(issueNumber).title;
@@ -30,6 +30,11 @@ export function printStatus(
 
 	console.log(`\nIssue #${issueNumber}: ${issueTitle}`);
 	console.log(`Branch: ${branchName}`);
+	if (state?.group) {
+		console.log(
+			`Execution group: ${state.group.id} (batch ${state.group.batch}); reviewed head ${state.group.head}`,
+		);
+	}
 	console.log(`Worktree: ${existsSync(worktreePath) ? "exists" : "missing"}`);
 	const statusModel = typeof model === "string" ? model : model.implement;
 	const stateModelNote =

@@ -153,6 +153,11 @@ async function runSetup(options: CliOptions): Promise<void> {
 }
 
 export async function main(): Promise<void> {
+	if (process.argv[2] === "group-checkpoint") {
+		const { runCheckpointCommand } = await import("./execution/ledger.js");
+		runCheckpointCommand(process.argv.slice(3), process.cwd());
+		return;
+	}
 	warnDeprecatedEnv();
 	const options = parseArgs(process.argv.slice(2));
 

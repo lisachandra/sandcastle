@@ -90,6 +90,7 @@ export function createAgent(
 	options?: {
 		/** Marker scope for the session store; enables resume for dirac/zcode. */
 		scope?: string;
+		onMissingMarker?: () => void;
 	},
 ): AgentProvider {
 	const resolvedEffort = resolveBackendEffort(effort, backend);
@@ -141,5 +142,5 @@ export function createAgent(
 		}
 	}
 
-	return withMarkerCompletion(inner, markerPath);
+	return withMarkerCompletion(inner, markerPath, options?.onMissingMarker);
 }

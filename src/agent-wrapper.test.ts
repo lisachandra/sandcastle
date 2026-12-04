@@ -42,9 +42,34 @@ describe("agent-wrapper.sh", () => {
 		assert.throws(
 			() => runWrapper(undefined),
 			(err: unknown) => {
-				const error = err as { status?: number; stderr?: Buffer | string };
+				const error = err as {
+					status?: number;
+					stderr?: Buffer | string;
+					stdout?: Buffer | string;
+				};
 				const stderr = error.stderr?.toString() ?? "";
-				return error.status === 1 && /completion marker not found/.test(stderr);
+				return (
+					error.status === 1 &&
+					/completion marker not found/.test(stderr) &&
+					(error.stdout?.toString() ?? "").includes('{"sandcastleMarker":"missing"}')
+				);
+			},
+		);
+	});
+
+	test("a nonzero provider exit does not emit a missing-marker signal", () => {
+		assert.throws(
+			() =>
+				execFileSync("bash", [wrapperPath, "--", "exit 7"], {
+					encoding: "utf8",
+					input: "prompt",
+				}),
+			(err: unknown) => {
+				const error = err as { status?: number; stdout?: string | Buffer };
+				return (
+					error.status === 7 &&
+					!(error.stdout?.toString() ?? "").includes('"sandcastleMarker":"missing"')
+				);
 			},
 		);
 	});

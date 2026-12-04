@@ -288,7 +288,7 @@ describe("prepareIssueWorktree", () => {
 
 			const printed = lines.join("\n");
 			assert.match(printed, /Running setup commands/);
-			assert.match(printed, /setup-.*\.log/);
+			assert.match(printed, /setup\.log/);
 
 			const logFile = trackLog(worktree);
 			assert.equal(existsSync(logFile), true);
@@ -296,6 +296,28 @@ describe("prepareIssueWorktree", () => {
 			assert.match(log, /--- Setup started: /);
 			assert.match(log, /\$ setup-cmd/);
 			assert.match(log, /cwd: /);
+		});
+
+		test("passes a writable log handle to shell children without losing previous output", () => {
+			const worktree = makeDir("log-shell-child");
+			const logFile = trackLog(worktree);
+			mkdirSync(dirname(logFile), { recursive: true });
+			writeFileSync(logFile, "previous invocation\n");
+			config.setupCommands = ["logging-regression"];
+			config.symlinks = [];
+			io.execSync = ((_command: string, options?: { stdio?: unknown }) => {
+				execFileSync("sh", ["-c", "printf 'child output\\n'"], {
+					stdio: options?.stdio as ["ignore", number, number],
+				});
+				return "";
+			}) as unknown as typeof io.execSync;
+
+			setupWorktree(worktree, { emit: () => {}, output: "log" });
+
+			const log = readFileSync(logFile, "utf-8");
+			assert.match(log, /^previous invocation\n/);
+			assert.match(log, /\$ logging-regression/);
+			assert.match(log, /child output/);
 		});
 
 		test("inherit mode leaves stdio untouched and logs nothing", () => {
@@ -316,13 +338,12 @@ describe("prepareIssueWorktree", () => {
 			assert.equal(existsSync(trackLog(worktree)), false);
 		});
 
-		test("log names are namespaced per kind so issue and integration logs never collide", () => {
+		test("standalone setup shares one chronological log across worktrees", () => {
 			const issue = setupLogPath(makeDir("same-name"), "issue");
 			const integration = setupLogPath(makeDir("same-name"), "integration");
 
-			assert.notEqual(issue, integration);
-			assert.match(basename(issue), /^setup-issue-same-name\.log$/);
-			assert.match(basename(integration), /^setup-integration-same-name\.log$/);
+			assert.equal(issue, integration);
+			assert.equal(basename(issue), "setup.log");
 		});
 
 		test("iteration appends a fresh header instead of truncating history", () => {
@@ -382,7 +403,7 @@ describe("prepareIssueWorktree", () => {
 			});
 
 			assert.match(note ?? "", /setup exploded/);
-			assert.match(note ?? "", /log: .*setup-.*\.log/);
+			assert.match(note ?? "", /log: .*setup\.log/);
 		});
 
 		test("a log that cannot be opened degrades to inherit instead of failing setup", () => {
@@ -425,6 +446,22 @@ describe("prepareIssueWorktree", () => {
 			assert.equal(existsSync(`${logFile}.1`), true);
 			// The new generation starts clean: only this invocation's header is in it.
 			assert.equal(readFileSync(logFile, "utf-8").match(/--- Setup started: /g)?.length, 1);
+		});
+
+		test("setup never rotates an owning runner's execution log", () => {
+			const worktree = makeDir("execution-log-append");
+			config.setupCommands = ["setup-cmd"];
+			config.symlinks = [];
+			io.execSync = (() => "") as unknown as typeof io.execSync;
+			const logFile = resolve(worktree, "execution.log");
+			const history = "x".repeat(6 * 1024 * 1024);
+			writeFileSync(logFile, history, "utf-8");
+
+			setupWorktree(worktree, { emit: () => {}, logPath: logFile, output: "log" });
+
+			assert.equal(existsSync(`${logFile}.1`), false);
+			assert.equal(readFileSync(logFile, "utf-8").startsWith(history), true);
+			assert.match(readFileSync(logFile, "utf-8"), /--- Setup started: /);
 		});
 
 		test("dry-run reports the resolved mode and would-be log path", () => {
@@ -781,7 +818,7 @@ describe("junction-safe worktree removal", () => {
 		assert.equal(existsSync(join(target, "inner.md")), true, "link target survived");
 	});
 
-	test("unlinkWorktreeLinks sweeps a state-dir link that is no longer configured", () => {
+	test("unlinkWorktreeLinks leaves an unconfigured state-dir link alone", () => {
 		// Config drift: the link exists on disk but `config.symlinks` no longer lists it.
 		const root = makeRepo("drift");
 		const worktree = addWorktree(root, "sandcastle/issue-4");
@@ -794,12 +831,12 @@ describe("junction-safe worktree removal", () => {
 
 		const unlinked = unlinkWorktreeLinks(worktree);
 
-		assert.equal(unlinked, 1, "the drifted link was still found");
-		assert.equal(existsSync(linkPath), false, "link is gone");
+		assert.equal(unlinked, 0, "unconfigured links are not discovered");
+		assert.equal(lstatSync(linkPath).isSymbolicLink(), true, "link is untouched");
 		assert.equal(existsSync(join(target, "plan.md")), true, "target survived");
 	});
 
-	test("unlinkWorktreeLinks sweeps links outside the runner's own surface", () => {
+	test("unlinkWorktreeLinks leaves dependency and unconfigured links to native removal", () => {
 		/*
 		 * The field shape: the runner's configured links sit at the worktree root and in `dir`, but a
 		 * worktree also carries links under `.workspace-links/**`, `.vscode/**`, and
@@ -819,7 +856,8 @@ describe("junction-safe worktree removal", () => {
 
 		const unlinked = unlinkWorktreeLinks(worktree);
 
-		assert.equal(unlinked, 3, "every nested link was found");
+		assert.equal(unlinked, 0, "no recursive enumeration or delinking");
+		assert.equal(lstatSync(join(worktree, "node_modules", "dep")).isSymbolicLink(), true);
 		assert.equal(existsSync(join(target, "keep.md")), true, "target survived the sweep");
 
 		removeWorktree(worktree, { cwd: root, force: true });

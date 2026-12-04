@@ -14,10 +14,13 @@ import { dirname, resolve as pathResolve } from "node:path";
 import { createAgent, scopeForMarkerPath } from "./agent.js";
 import { CancelError, cancellation } from "./cancel.js";
 import { assertWithin } from "./containment.js";
-import { completionRules } from "./prompts/completion.js";
+import { MissingCompletionMarkerError } from "./missing-completion-marker.js";
+import { type CompletionContext, completionRules } from "./prompts/completion.js";
 import { ConfigReloadError, resolveReloadCheckMs } from "./reload.js";
 import { config, stateRoot } from "./runtime.js";
 import type { AgentBackend } from "./types.js";
+
+export { MissingCompletionMarkerError } from "./missing-completion-marker.js";
 
 export function markersDir(): string {
 	return pathResolve(stateRoot, config.dir, "markers");
@@ -54,8 +57,11 @@ export function markerExists(path: string): boolean {
  * The path is interpolated here rather than left as a placeholder, so a nested substitution is
  * never what the agent ends up reading.
  */
-export function completionPromptArgs(path: string): { COMPLETION: string } {
-	return { COMPLETION: completionRules(path) };
+export function completionPromptArgs(
+	path: string,
+	context: CompletionContext = {},
+): { COMPLETION: string } {
+	return { COMPLETION: completionRules(path, context) };
 }
 
 /** Default phase budget: two hours, comfortably above a healthy implement phase. */
@@ -116,6 +122,9 @@ export class PhaseBudgetError extends Error {
  */
 export async function runMarkerPhase(params: {
 	agentBackend: AgentBackend;
+	/** Remaining budget when a reminder shares its original attempt's deadline. */
+	budgetMs?: number;
+	completionContext?: CompletionContext;
 	effort: string;
 	marker: string;
 	model: string;
@@ -145,12 +154,16 @@ export async function runMarkerPhase(params: {
 	watchConfig?: () => string | undefined;
 }): Promise<SandboxRunResult> {
 	clearMarker(params.marker);
+	let missingMarker = false;
 	// The marker scope doubles as the session-store scope, keyed per issue+phase.
 	const agent = createAgent(params.agentBackend, params.model, params.effort, params.marker, {
 		scope: params.sessionScope ?? scopeForMarkerPath(params.marker),
+		onMissingMarker: () => {
+			missingMarker = true;
+		},
 	});
 
-	const budgetMs = resolvePhaseBudgetMs();
+	const budgetMs = params.budgetMs ?? resolvePhaseBudgetMs();
 	const controller = new AbortController();
 	const budgetTimer =
 		budgetMs > 0
@@ -201,7 +214,10 @@ export async function runMarkerPhase(params: {
 			agent,
 			maxIterations: 1,
 			name: params.name,
-			promptArgs: { ...params.promptArgs, ...completionPromptArgs(params.marker) },
+			promptArgs: {
+				...params.promptArgs,
+				...completionPromptArgs(params.marker, params.completionContext),
+			},
 			promptFile: params.promptFile,
 			/*
 			 * The signal is passed whenever either kill can fire. A phase with the budget disabled
@@ -211,7 +227,7 @@ export async function runMarkerPhase(params: {
 		});
 
 		if (!markerExists(params.marker)) {
-			throw new Error(`${params.name} finished without a completion marker.`);
+			throw new MissingCompletionMarkerError(params.name);
 		}
 
 		return result;
@@ -234,6 +250,12 @@ export async function runMarkerPhase(params: {
 			return { commits: [], iterations: [], stdout: "" };
 		}
 
+		if (controller.signal.aborted) {
+			throw controller.signal.reason;
+		}
+		if (missingMarker) {
+			throw new MissingCompletionMarkerError(params.name);
+		}
 		throw err;
 	} finally {
 		if (budgetTimer !== undefined) {

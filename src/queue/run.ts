@@ -58,6 +58,10 @@ export type QueueDispatch = (
 ) => Promise<ReadonlyArray<string>>;
 
 const defaultDispatch: QueueDispatch = async (name, issues, options, resume, remaining) => {
+	if (options.grouped ?? config.execution.mode === "grouped") {
+		const { runGroupedBatch } = await import("../execution/run.js");
+		return runGroupedBatch(name, issues, options, remaining);
+	}
 	const results = await runSequentialIssues(
 		issues,
 		options.base,

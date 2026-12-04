@@ -9,7 +9,7 @@ import { resolve as pathResolve } from "node:path";
 
 import { countNewCommits, issueBranch } from "./git.js";
 import { config, repoRoot, worktreePathForBranch } from "./runtime.js";
-import { isReviewComplete, readState } from "./state.js";
+import { isIssueComplete, isReviewComplete, readState } from "./state.js";
 import type { EvaluationResult, PhaseDecision, PhaseName, PhaseState } from "./types.js";
 
 export function evaluatePhases(
@@ -31,6 +31,27 @@ export function evaluatePhases(
 	 * finished phase now. The parameter stays because callers pass it and this is a package export.
 	 */
 	void models;
+	const groupedState = readState(issueNumber);
+	if (groupedState?.group) {
+		if (opts.force || opts.phase) {
+			throw new Error(
+				"Grouped members must be resumed/reviewed through queue run --grouped, not individual --phase/--force runs",
+			);
+		}
+		const complete = isIssueComplete(issueNumber);
+		if (!complete) {
+			throw new Error(
+				"Grouped reviewed head moved; repair the execution group rather than starting an individual issue worktree",
+			);
+		}
+		const reason = `execution group ${groupedState.group.id} reviewed at ${groupedState.group.head}`;
+		return {
+			design: "skip",
+			implement: "skip",
+			review: complete ? "skip" : "start",
+			reasons: { design: reason, implement: reason, review: reason },
+		};
+	}
 	const input: PhaseEvaluationInput = {
 		baseRef: "",
 		issueNumber,

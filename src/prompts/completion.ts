@@ -18,6 +18,8 @@ function posix(value: string): string {
 export interface CompletionContext {
 	/** Phrase completing "once …", e.g. "the `<plan>` block is printed". */
 	before?: string;
+	/** Focused follow-up after a clean agent exit omitted the marker. */
+	reminder?: boolean;
 }
 
 /**
@@ -32,6 +34,16 @@ export function completionRules(path: string, context: CompletionContext = {}): 
 	const before = context.before ?? "every required step above is finished";
 
 	return [
+		...(context.reminder
+			? [
+					"COMPLETION REMINDER: Your previous attempt ended without the required completion marker.",
+					"Check whether every requirement of this phase is finished. If so, create the marker now.",
+					"Otherwise finish only the remaining work first. Do not repeat completed work, post duplicate",
+					"reports, or claim unfinished checks passed. Required structured output and review evidence",
+					"must still be supplied; the marker does not replace them.",
+					"",
+				]
+			: []),
 		`Create the completion marker as your final action, once ${before}:`,
 		"",
 		"```",

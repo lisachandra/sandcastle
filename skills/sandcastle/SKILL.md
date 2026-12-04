@@ -123,6 +123,22 @@ Two modes, one per question.
   `wayfinder:<type>`. An issue carrying two of them is drift, because the dispatcher cannot trust
   the label it was about to act on.
 
+## Grouped execution
+
+`queue run --grouped` keeps large integration batches while a mandatory rolling planner selects
+internal contiguous execution groups. Target 12 is a preference; max 20 is an initial guardrail,
+not a throughput promise. One worktree, committed plan, resumable conversation, combined final review,
+and chronological log serve each group. Per-issue checkpoints survive interruption; every member
+branch receives the final reviewed corrections. Resume using the same command. Do not edit ledgers
+or create integration batches to represent execution groups.
+
+Use one resumable backend across planner/design/implement/review (`zcode` or `dirac`). Grouped mode
+implies shared sessions and rejects per-phase, force, no-resume, and supplied-worktree flags.
+`--no-grouped` overrides grouped config. Interrupted legacy issues finish before grouping untouched
+members. Newly filed current-tail findings join the next plan. Repository verification policies remain
+mandatory; reuse genuine final-tree evidence, never presumed passes. Push-and-delete pushes all refs
+before removing the shared worktree once; unfinished, dirty, or unapproved groups remain available.
+
 ## Review follow-ups (the contract that keeps the queue honest)
 
 The most common failure mode is a review that finds extra work, files issues, and stops; the queue
@@ -145,14 +161,11 @@ never learns about them. When you run any review — a sandcastle phase or a man
    it contradicts, and say whether that ticket is being amended (name the ADR) or the code is
    wrong. Search open issues for the same title shape first; if it already exists, register that
    number instead of filing a second one.
-4. Register it in the same change — `queue add --issue <n> --sequence <batch> --after <this-issue>`
-   (from inside this member's worktree, `--after` anchors only at your own issue, so the follow-up
-   chains this branch next; `queue run` re-reads the batch order before each member, so the
-   follow-up dispatches the moment this member's review finishes — inside the same invocation.
-   Anchoring at any other member from a worktree is refused, and an insertion ahead of a member
-   that already completed is refused everywhere: that member is reuse-chained on its
-   pre-insertion branch and would silently bypass the newcomer. Omitting `--after` appends to the
-   tail, which is always safe). Add an `R<n>` rule for a new same-file collision. The new issue
+4. Register it in the same change — `queue add --issue <n> --sequence <batch>` appends to the
+   current integration batch tail. Do not insert inside an active execution group or ahead of
+   completed members. Use `--after <this-issue>` only for a legacy issue that is the LAST member.
+   The runner re-reads the pending tail; the mandatory grouped planner can absorb compatible
+   follow-ups into a later large execution group, without creating another integration batch. Add an `R<n>` rule for a new same-file collision. The new issue
    must already carry `ready-for-agent`: a member without it reads GATED, and the run stops and
    names the batch rather than starting unrelated work, so a follow-up filed without the label
    stalls the queue. These are the only queue writes a review makes — never another batch, almost:
@@ -166,10 +179,10 @@ never learns about them. When you run any review — a sandcastle phase or a man
    A batch that is **already composed** cannot take a new member — `queue land`
    refuses a hand-off whose composition predates the tail rather than shipping a PR that closes an
    issue it does not carry — so file the issue, name the intended batch in its body, and leave
-   placement to the human's queue-shaping pass. A tail growing faster than the head is work being
-   discovered rather than sliced: when a finding is more than a review-sized change and touches a
-   module the issue never named, prefer leaving it unplaced for that pass over appending it — the
-   drift flag in `queue check` is the honest backlog signal.
+   placement to the human's queue-shaping pass. Otherwise prefer the current tail over another
+   batch; another existing uncomposed batch is a documented seam-ownership exception. Reviewers
+   must never create new integration batches. File every unresolved material finding, but record
+   already-fixed corrections in review rather than creating already-completed tickets.
 5. Run `pnpm sandcastle queue check`. Every drift it reports is either fixed by your registration
    or is the unplaced backlog you deliberately left for the human's queue-shaping pass — say which
    in the comment. With `queue.commit: true` the mutating

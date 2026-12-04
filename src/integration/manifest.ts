@@ -341,6 +341,9 @@ export function resolveIssueIntegrationSource(
 	}
 
 	const commit = (deps.resolveCommit ?? resolveCommit)(branch);
+	if (state?.group && commit !== state.group.head) {
+		throw new Error(`Cannot integrate issue #${issueNumber}: its grouped reviewed head moved`);
+	}
 	return { branch, commit, issue: issueNumber, name: `issue-${issueNumber}`, order: 0 };
 }
 

@@ -216,7 +216,7 @@ export function reclaimMemberWorktree({
 	}
 }
 
-async function processSequentialIssue({
+export async function processSequentialIssue({
 	agentBackend,
 	currentBase,
 	effort,

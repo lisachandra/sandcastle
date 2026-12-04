@@ -10,6 +10,7 @@
  * preparation seam that delegates to `setupWorktree`.
  */
 
+import { basename, dirname } from "node:path";
 import type { SandboxRunResult } from "@ai-hero/sandcastle";
 
 import { existsSync, rmSync } from "node:fs";
@@ -82,6 +83,9 @@ export function prepareIntegrationWorktree(
 	return preparer(worktree, {
 		ignoreSetup,
 		logKind: "integration",
+		logPath: integrationLogPath(
+			basename(worktree) === "worktree" ? basename(dirname(worktree)) : basename(worktree),
+		),
 		output: resolveSetupOutput(setupOutput, "log"),
 		skipSetup,
 	});

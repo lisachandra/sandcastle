@@ -1,0 +1,252 @@
+/*
+ * Execution groups are runner state, not queue batches. Their immutable membership and base bind
+ * resumable work to the exact ordered prefix the planner selected.
+ */
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { z } from "zod";
+
+import { assertWithin } from "../containment.js";
+import { branchTip, git, isAncestor, registeredWorktrees, resolveCommit } from "../git.js";
+import { config, normalizedPath, stateRoot, worktreePathForBranch } from "../runtime.js";
+import { assertCommitSigned, readCommitSigningPolicy } from "../signing.js";
+
+const issueSchema = z.string().regex(/^\d+$/u);
+const idSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u);
+export const groupPlanSchema = z.object({
+	issues: z.array(z.object({ issue: issueSchema, acceptance: z.string().min(1) })).min(1),
+	rationale: z.string().min(1),
+	boundary: z.string().min(1),
+	plan: z.string().min(1),
+	verification: z.string().min(1),
+});
+export type GroupPlan = z.infer<typeof groupPlanSchema>;
+const checkpointSchema = z.object({
+	commit: z.string().regex(/^[a-f0-9]{40,64}$/u),
+	evidence: z.string().min(1),
+	at: z.string().min(1),
+});
+export const groupLedgerSchema = z.object({
+	version: z.literal(1),
+	id: idSchema,
+	batch: idSchema,
+	branch: z.string().min(1),
+	base: z.object({ ref: z.string().min(1), commit: z.string().min(1) }),
+	plan: groupPlanSchema.optional(),
+	candidates: z.array(issueSchema).min(1),
+	phases: z.object({ design: z.boolean(), implement: z.boolean(), review: z.boolean() }),
+	checkpoints: z.record(
+		issueSchema,
+		z.object({
+			implement: checkpointSchema.optional(),
+			review: checkpointSchema.optional(),
+		}),
+	),
+	status: z.enum(["planning", "running", "reviewed", "published", "cleaned"]),
+	reviewHead: z.string().optional(),
+	selections: z
+		.object({
+			design: z
+				.object({
+					agentBackend: z.enum(["zcode", "dirac"]),
+					model: z.string(),
+					effort: z.enum(["low", "medium", "high", "xhigh", "max"]),
+				})
+				.optional(),
+			implement: z
+				.object({
+					agentBackend: z.enum(["zcode", "dirac"]),
+					model: z.string(),
+					effort: z.enum(["low", "medium", "high", "xhigh", "max"]),
+				})
+				.optional(),
+			review: z
+				.object({
+					agentBackend: z.enum(["zcode", "dirac"]),
+					model: z.string(),
+					effort: z.enum(["low", "medium", "high", "xhigh", "max"]),
+				})
+				.optional(),
+		})
+		.optional(),
+	cleanupPending: z.boolean().optional(),
+	setupDone: z.boolean(),
+	setupError: z.string().optional(),
+	lastError: z.string().optional(),
+	createdAt: z.string(),
+	updatedAt: z.string(),
+});
+export type GroupLedger = z.infer<typeof groupLedgerSchema>;
+
+export function groupLedgerPath(id: string): string {
+	idSchema.parse(id);
+	const root = resolve(stateRoot, config.dir, "execution");
+	return assertWithin(root, resolve(root, `${id}.json`), "execution group");
+}
+
+export function readGroup(id: string): GroupLedger | undefined {
+	const file = groupLedgerPath(id);
+	if (!existsSync(file)) {
+		return undefined;
+	}
+	const group = groupLedgerSchema.parse(JSON.parse(readFileSync(file, "utf8")));
+	if (group.id !== id || group.branch !== `sandcastle/group-${id}`) {
+		throw new Error(`Execution group identity does not match ${id}`);
+	}
+	return group;
+}
+
+export function writeGroup(group: GroupLedger): void {
+	group.updatedAt = new Date().toISOString();
+	const file = groupLedgerPath(group.id);
+	mkdirSync(dirname(file), { recursive: true });
+	const staging = `${file}.${process.pid}.tmp`;
+	writeFileSync(staging, `${JSON.stringify(groupLedgerSchema.parse(group), null, 2)}\n`);
+	renameSync(staging, file);
+}
+
+export function validateGroupPlan(
+	plan: GroupPlan,
+	candidates: ReadonlyArray<string>,
+	limits: { max: number; target: number },
+): void {
+	const selected = plan.issues.map((issue) => issue.issue);
+	if (
+		selected.length === 0 ||
+		selected.length > limits.max ||
+		selected.some((issue, i) => candidates[i] !== issue)
+	) {
+		throw new Error(
+			"Group must select a nonempty contiguous pending prefix in manifest order, within the maximum",
+		);
+	}
+	if (new Set(selected).size !== selected.length) {
+		throw new Error("Duplicate group member");
+	}
+	if (
+		selected.length < Math.min(limits.target, candidates.length) &&
+		plan.boundary.trim().length < 20
+	) {
+		throw new Error(
+			"A small execution group needs a concrete scope/dependency boundary explanation",
+		);
+	}
+}
+
+/** The internal checkpoint command validates membership, checkout ownership, and git ancestry. */
+export function checkpointGroup(
+	id: string,
+	issue: string,
+	phase: "implement" | "review",
+	evidence: string,
+	cwd: string,
+): void {
+	const group = readGroup(id);
+	if (!group?.plan || !group.plan.issues.some((member) => member.issue === issue)) {
+		throw new Error(`Issue #${issue} is not a planned member of execution group ${id}`);
+	}
+	if (group.status !== "running") {
+		throw new Error("Only a running group can checkpoint");
+	}
+	const expected = normalizedPath(worktreePathForBranch(group.branch));
+	if (
+		normalizedPath(cwd) !== expected ||
+		!registeredWorktrees().some(
+			(worktree) =>
+				normalizedPath(worktree.path) === expected && worktree.branch === group.branch,
+		)
+	) {
+		throw new Error("Checkpoint must run in the registered execution group worktree");
+	}
+	if (git(["branch", "--show-current"], cwd) !== group.branch) {
+		throw new Error("Checkpoint must run on the execution group's branch");
+	}
+	const preceding = group.plan.issues.slice(
+		0,
+		group.plan.issues.findIndex((member) => member.issue === issue),
+	);
+	if (preceding.some((member) => !group.checkpoints[member.issue]?.implement)) {
+		throw new Error("Implementation checkpoints must follow the planned issue order");
+	}
+	if (phase === "review") {
+		assertGroupCheckpoints(group, "implement");
+	}
+	const commit = resolveCommit("HEAD", cwd);
+	assertCommitSigned("HEAD", readCommitSigningPolicy(cwd), cwd);
+	if (!isAncestor(group.base.commit, commit)) {
+		throw new Error("Checkpoint does not contain the group's base");
+	}
+	if (git(["status", "--porcelain", "--untracked-files=normal"], cwd) !== "") {
+		throw new Error("Commit tracked and untracked work before checkpointing");
+	}
+	if (evidence.trim() === "") {
+		throw new Error("Checkpoint requires acceptance and validation evidence");
+	}
+	const previous = group.checkpoints[issue] ?? {};
+	if (phase === "review" && !previous.implement) {
+		throw new Error("Review requires an implementation checkpoint");
+	}
+	if (previous.implement && !isAncestor(previous.implement.commit, commit)) {
+		throw new Error("Checkpoint rewinds implementation");
+	}
+	group.checkpoints[issue] = {
+		...previous,
+		[phase]: { commit, evidence, at: new Date().toISOString() },
+	};
+	if (phase === "implement") {
+		for (const checkpoint of Object.values(group.checkpoints)) {
+			delete checkpoint.review;
+		}
+		group.phases.review = false;
+		delete group.reviewHead;
+	}
+	writeGroup(group);
+}
+
+export function assertGroupCheckpoints(group: GroupLedger, phase: "implement" | "review"): string {
+	const head = branchTip(group.branch)?.commit;
+	if (!head || !group.plan) {
+		throw new Error("Group has no planned branch head");
+	}
+	for (const member of group.plan.issues) {
+		const checkpoint = group.checkpoints[member.issue]?.[phase];
+		if (
+			!checkpoint ||
+			!isAncestor(checkpoint.commit, head) ||
+			(phase === "review" && checkpoint.commit !== head)
+		) {
+			throw new Error(`#${member.issue} lacks ${phase} evidence for the current group tree`);
+		}
+	}
+	return head;
+}
+
+export function runCheckpointCommand(args: Array<string>, cwd: string): void {
+	const values = new Map<string, string>();
+	for (let i = 0; i < args.length; i += 2) {
+		const key = args[i];
+		const value = args[i + 1];
+		if (
+			!key ||
+			value === undefined ||
+			!["--evidence", "--group", "--issue", "--phase"].includes(key) ||
+			values.has(key)
+		) {
+			throw new Error(
+				"group-checkpoint requires --group <id> --issue <n> --phase implement|review --evidence <text>",
+			);
+		}
+		values.set(key, value);
+	}
+	const phase = values.get("--phase");
+	if (phase !== "implement" && phase !== "review") {
+		throw new Error("Checkpoint phase must be implement or review");
+	}
+	checkpointGroup(
+		values.get("--group") ?? "",
+		values.get("--issue") ?? "",
+		phase,
+		values.get("--evidence") ?? "",
+		cwd,
+	);
+}

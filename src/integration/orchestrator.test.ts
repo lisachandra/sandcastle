@@ -6,6 +6,7 @@ import { describe, test } from "vitest";
 import { emptyRun, gitStub, integrationsDir, registerTestHooks } from "../test-helpers.js";
 import type { IntegrationManifest } from "../types.js";
 import type { SetupWorktreeOptions } from "../worktree.js";
+import { integrationLogPath } from "./manifest.js";
 import { continueIntegration, prepareIntegrationWorktree } from "./orchestrator.js";
 
 registerTestHooks();
@@ -50,6 +51,7 @@ describe("orchestrator worktree setup seam", () => {
 		assert.deepEqual(capturedOptions, {
 			ignoreSetup: false,
 			logKind: "integration",
+			logPath: integrationLogPath("integration-worktree"),
 			output: "log",
 			skipSetup: false,
 		});
@@ -59,6 +61,7 @@ describe("orchestrator worktree setup seam", () => {
 		assert.deepEqual(capturedOptions, {
 			ignoreSetup: true,
 			logKind: "integration",
+			logPath: integrationLogPath("integration-worktree"),
 			output: "inherit",
 			skipSetup: true,
 		});

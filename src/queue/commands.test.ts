@@ -13,12 +13,15 @@
  */
 
 import assert from "node:assert/strict";
-import { describe, test } from "vitest";
+import { describe, test, vi } from "vitest";
 
 import { parseArgs } from "../cli.js";
 import { runQueueCommand } from "./commands.js";
 import { emptyQueueManifest, type QueueManifest } from "./manifest.js";
 import { fakeQueueContext, humanText, problemText, StopSignal } from "./test-helpers.js";
+
+// This suite tests command routing; cancellation's filesystem/remote behavior has its own suite.
+vi.mock(import("./cancel.js"), () => ({ runQueueCancel: () => false }));
 
 /** A manifest with one batch of open, ready members. */
 function cleanManifest(): QueueManifest {

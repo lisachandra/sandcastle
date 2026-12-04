@@ -7,7 +7,7 @@ import { resolve as pathResolve } from "node:path";
 
 import { isIssueNumber, issueView } from "./agent.js";
 import { escapeRegExp } from "./config.js";
-import { countBranchCommits } from "./git.js";
+import { branchTip, countBranchCommits } from "./git.js";
 import { config, io, repoRoot, stateDir } from "./runtime.js";
 import type { PhaseName, PhaseState, PhaseStatus } from "./types.js";
 
@@ -87,6 +87,9 @@ function branchHasCommits(state: PhaseState): boolean {
  *   could never be complete, and every `queue run` would re-run it and fail the batch at hand-off.
  */
 export function isReviewComplete(state: undefined | PhaseState): boolean {
+	if (state?.group && branchTip(state.branch)?.commit !== state.group.head) {
+		return false;
+	}
 	const review = state?.phases.review;
 	if (review === undefined) {
 		return false;
@@ -121,6 +124,9 @@ export function isIssueComplete(issueNumber: string): boolean {
 		return false;
 	}
 
+	if (state.group && branchTip(state.branch)?.commit !== state.group.head) {
+		return false;
+	}
 	return recordedCommits(state).length > 0 || branchHasCommits(state);
 }
 

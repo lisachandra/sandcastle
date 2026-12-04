@@ -8,6 +8,27 @@ import { registerTestHooks, tmpRoot, withEnv } from "./test-helpers.js";
 registerTestHooks();
 
 describe("commaSeparated / parseArgs", () => {
+	test("grouped dispatch is opt-in, reversible, and rejects incompatible flags", () => {
+		assert.equal(parseArgs(["queue", "run"]).grouped, undefined);
+		assert.equal(parseArgs(["queue", "run", "--grouped"]).grouped, true);
+		assert.equal(parseArgs(["queue", "run", "--no-grouped"]).grouped, false);
+		assert.throws(() => parseArgs(["--issue", "1", "--grouped"]), /requires queue run/);
+		for (const flags of [
+			["--no-resume"],
+			["--no-single-session"],
+			["--phase", "review"],
+			["--force"],
+		]) {
+			assert.throws(
+				() => parseArgs(["queue", "run", "--grouped", ...flags]),
+				/Grouped execution/,
+			);
+		}
+		config.execution.mode = "grouped";
+		assert.throws(() => parseArgs(["queue", "run", "--no-resume"]), /Grouped execution/);
+		assert.equal(parseArgs(["queue", "run", "--no-grouped", "--no-resume"]).grouped, false);
+	});
+
 	test("commaSeparated rejects empty values", () => {
 		assert.throws(() => commaSeparated(undefined, "--issues"), /requires a value/);
 		assert.throws(() => commaSeparated("", "--issues"), /requires a value/);

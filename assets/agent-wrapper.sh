@@ -50,6 +50,7 @@ if [[ $status -eq 0 ]]; then
 	if [[ -f "${SANDCASTLE_MARKER_COMPLETED:-}" ]]; then
 		printf '%s\n' '{"sandcastleMarker":"completed"}'
 	else
+		printf '\n%s\n' '{"sandcastleMarker":"missing"}'
 		echo "Sandcastle error: completion marker not found at ${SANDCASTLE_MARKER_COMPLETED:-}" >&2
 		status=1
 	fi

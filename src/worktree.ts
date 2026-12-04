@@ -15,13 +15,15 @@ import {
 	mkdirSync,
 	readdirSync,
 	readFileSync,
+	readSync,
 	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
 	unlinkSync,
+	writeSync,
 } from "node:fs";
-import { basename, dirname, resolve as pathResolve, relative } from "node:path";
+import { dirname, resolve as pathResolve, relative } from "node:path";
 
 import type { SetupOutput } from "./config.js";
 import { within } from "./containment.js";
@@ -55,10 +57,10 @@ export const sandboxProvider = noSandbox();
  * How long the Windows directory delete may run before it is treated as failed.
  *
  * Generous, because deleting a worktree with submodules legitimately takes minutes — but bounded,
- * so a delete that is never going to finish falls back to the unlink sweep instead of running
- * forever with no output.
+ * so a delete that is never going to finish reports a resumable failure instead of running forever
+ * with no output.
  */
-const rmdirTimeoutMs = 15 * 60 * 1000;
+const rmdirTimeoutMs = 2 * 60 * 1000;
 
 /** Runner state directories created under the configured state dir. */
 export const setupDirectories: ReadonlyArray<string> = [
@@ -307,73 +309,34 @@ export function linkSymlinks(worktreePath: string): void {
 	}
 }
 
-/**
- * Removes every junction/symlink inside a worktree, leaving the link targets untouched and all real
- * content in place.
- *
- * `git worktree remove` recurses through directory junctions instead of unlinking them, so a linked
- * `dir` (e.g. `.sandcastle/plans` → the primary checkout's plans) has its **target's contents
- * deleted** and then fails with `failed to delete '…': Directory not empty`. Unlinking first is the
- * fix; leaving them for a recursive removal to walk is the data loss.
- *
- * The sweep covers the **whole tree**, not just the runner's own surface. A worktree also carries
- * links under `.workspace-links/**`, `.vscode/**`, and `node_modules/**` (pnpm's store links), and
- * any one of them pointing outside the worktree is enough to destroy content elsewhere — a
- * root-and-state-dir-only sweep found 3 of roughly 12,000 links in the field. Symlinks are never
- * followed, only unlinked, so vendored submodule links are removed as links and never traversed.
- *
- * @param worktreePath - Worktree about to be removed.
- * @returns The number of links unlinked.
- */
+/** Unlink only configured runner links; never enumerate dependencies or follow link parents. */
 export function unlinkWorktreeLinks(worktreePath: string): number {
-	const links: Array<string> = [];
-	const pending: Array<string> = [worktreePath];
-
-	while (pending.length > 0) {
-		const dir = pending.pop()!;
-		let names: Array<string> = [];
-		try {
-			names = readdirSync(dir);
-		} catch {
-			// Unreadable or already gone; nothing under it to unlink.
+	let unlinked = 0;
+	for (const link of config.symlinks) {
+		const candidate = pathResolve(worktreePath, link.path);
+		if (!within(worktreePath, candidate) || candidate === pathResolve(worktreePath)) {
+			throw new Error(`Configured link escapes worktree: ${link.path}`);
+		}
+		const parts = relative(worktreePath, candidate).split(/[\\/]/u);
+		if (parts.some((part) => part.toLowerCase() === "node_modules")) {
 			continue;
 		}
-
-		for (const name of names) {
-			// A worktree's `.git` is a pointer to the real git dir; its contents are not ours.
-			if (name === ".git") {
-				continue;
-			}
-
-			const path = pathResolve(dir, name);
-			const stats = lstatSync(path, { throwIfNoEntry: false });
-			if (stats === undefined) {
-				continue;
-			}
-
-			if (stats.isSymbolicLink()) {
-				links.push(path);
-			} else if (stats.isDirectory()) {
-				pending.push(path);
+		let parent = pathResolve(worktreePath);
+		for (const part of parts.slice(0, -1)) {
+			parent = pathResolve(parent, part);
+			if (lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) {
+				throw new Error(`Configured link traverses a linked parent: ${link.path}`);
 			}
 		}
-	}
-
-	let unlinked = 0;
-	for (const link of links) {
-		try {
-			// `unlinkSync` removes a junction itself; only `recursive` removal follows the target.
-			unlinkSync(link);
-			unlinked++;
-		} catch (err) {
-			console.warn(`  ⚠ Could not unlink ${link}: ${String(err)}`);
+		if (!lstatSync(candidate, { throwIfNoEntry: false })?.isSymbolicLink()) {
+			continue;
 		}
+		unlinkSync(candidate);
+		unlinked++;
 	}
-
 	if (unlinked > 0) {
-		console.log(`  ✓ Unlinked ${String(unlinked)} worktree link(s) before removal.`);
+		console.log(`  ✓ Unlinked ${String(unlinked)} configured worktree link(s).`);
 	}
-
 	return unlinked;
 }
 
@@ -416,14 +379,11 @@ export function assertRemovableWorktree(worktreePath: string, cwd = repoRoot): v
  * Removes a worktree without following the links this runner placed inside it.
  *
  * @remarks
- *   Always unlinks first: git's own removal walks junctions and empties their targets, which
- *   destroyed the primary checkout's plans in the incident this guards against. The unlink step is
- *   best-effort — a failure there is logged and git still runs, since refusing to remove would leak
- *   the worktree forever and the links are what make removal dangerous, not the removal itself. The
- *   path is checked against the directories the runner owns before anything is deleted. This is a
- *   required precondition rather than an option: the callers reach here from manifest fields and
- *   queue state, which an agent inside a worktree can write, and the step below is a recursive
- *   delete.
+ *   Unlinks configured runner links first; an unsafe configured path stops deletion. Native Windows
+ *   removal handles other links without a discovery sweep. The path is checked against the
+ *   directories the runner owns before anything is deleted. This is a required precondition rather
+ *   than an option: the callers reach here from manifest fields and queue state, which an agent
+ *   inside a worktree can write, and the step below is a recursive delete.
  * @param worktreePath - Worktree to remove.
  * @param options - `force` passes `--force` to git (dirty or mid-merge worktrees); `cwd` locates
  *   the repository that owns the worktree, defaulting to this checkout.
@@ -436,19 +396,15 @@ export function removeWorktree(
 	assertRemovableWorktree(worktreePath, options.cwd);
 
 	const cwd = options.cwd ?? repoRoot;
+	unlinkWorktreeLinks(worktreePath);
 	if (removeWithRmdir(worktreePath)) {
 		// The directory is gone; git only has to forget the registration it still holds.
 		pruneWorktreeRegistrations({ cwd });
 		return;
 	}
 
-	/*
-	 * The slow path, and it is slow: this walks every link in the tree before git runs, which on a
-	 * worktree with submodules takes minutes. Say so, because the alternative is an operator watching
-	 * a silent command and concluding it has hung.
-	 */
-	console.log(`  ⏳ ${worktreePath}: unlinking links before removal (this can take minutes).`);
-	unlinkWorktreeLinks(worktreePath);
+	// Never fall back to a whole-tree link-discovery pass.
+	console.log(`  ⏳ Removing ${worktreePath} without a recursive link sweep.`);
 	completeWorktreeRemoval(worktreePath, options);
 }
 
@@ -480,8 +436,14 @@ export function completeWorktreeRemoval(
 			["worktree", "remove", ...(options.force === true ? ["--force"] : []), worktreePath],
 			cwd,
 		);
-	} else {
-		rmSync(worktreePath, { force: true, recursive: true });
+	}
+	// Git may succeed while leaving junctions and their parent directories behind. Node removes
+	// links as links, without a separate recursive discovery/delinking pass.
+	if (existsSync(worktreePath)) {
+		rmSync(worktreePath, { force: true, recursive: true, maxRetries: 2 });
+	}
+	if (existsSync(worktreePath)) {
+		throw new Error(`Worktree removal incomplete; retry cleanup: ${worktreePath}`);
 	}
 
 	pruneWorktreeRegistrations({ cwd });
@@ -653,6 +615,8 @@ export interface SetupWorktreeOptions {
 	ignoreSetup?: boolean;
 	/** Log namespace for `output: "log"`; defaults to `"plain"`. */
 	logKind?: SetupLogKind;
+	/** Execution log supplied by the owning issue, group, or integration. */
+	logPath?: string;
 	output?: SetupOutput;
 	skipSetup?: boolean;
 }
@@ -666,19 +630,17 @@ const setupFailureTailLines = 30;
 /**
  * Log file for a worktree's setup command output.
  *
- * The kind prefix keeps an issue worktree and an integration worktree with the same basename from
- * sharing one append file — "which worktree was this?" is the first question asked of a setup log.
+ * Standalone setup shares one chronological log. Owning runners supply their execution log; the
+ * worktree/kind parameters remain for source compatibility.
  *
  * - @param worktreePath - Worktree whose setup is being logged.
  * - @param kind - Log namespace; `"plain"` is a caller's own directory.
  * - @returns Absolute path under `logsDir`.
  */
 export function setupLogPath(worktreePath: string, kind: SetupLogKind = "plain"): string {
-	const name = basename(pathResolve(worktreePath));
-	return pathResolve(
-		logsDir,
-		kind === "plain" ? `setup-${name}.log` : `setup-${kind}-${name}.log`,
-	);
+	void worktreePath;
+	void kind;
+	return pathResolve(logsDir, "setup.log");
 }
 
 /**
@@ -701,14 +663,27 @@ export function resolveSetupOutput(
  * - @remarks Rotation keeps one previous generation (`<path>.1`); the cap bounds a pathological retry
  *   loop while preserving the previous run for comparison.
  */
-function openSetupLog(logPath: string): number {
+function openSetupLog(logPath: string, rotate: boolean): number {
 	try {
 		mkdirSync(dirname(logPath), { recursive: true });
-		if (existsSync(logPath) && statSync(logPath).size > setupLogMaxBytes) {
+		if (rotate && existsSync(logPath) && statSync(logPath).size > setupLogMaxBytes) {
 			renameSync(logPath, `${logPath}.1`);
 		}
 
-		return io.openSync(logPath, "a");
+		if (!existsSync(logPath)) {
+			appendFileSync(logPath, "");
+		}
+		const fd = io.openSync(logPath, "r+");
+		try {
+			const buffer = Buffer.alloc(65536);
+			while (readSync(fd, buffer, 0, buffer.length, null) > 0) {
+				// Advance the shared file offset to the end without changing existing output.
+			}
+			return fd;
+		} catch (err) {
+			io.closeSync(fd);
+			throw err;
+		}
 	} catch {
 		return -1;
 	}
@@ -733,10 +708,10 @@ function setupLogHeader(command: string, worktreePath: string): string {
  * - @remarks A hidden-output setup whose failure prints only `Command failed: <cmd>` leaves the
  *   operator nothing to act on, which is why the tail is read back rather than just the path.
  */
-function readSetupLogTail(logPath: string, lineCount: number): string | undefined {
+function readSetupLogTail(logPath: string, lineCount: number, offset: number): string | undefined {
 	let text: string;
 	try {
-		text = readFileSync(logPath, "utf-8");
+		text = readFileSync(logPath).subarray(offset).toString("utf-8");
 	} catch {
 		return undefined;
 	}
@@ -790,6 +765,7 @@ export function setupWorktree(
 		emit = console.log,
 		ignoreSetup = false,
 		logKind = "plain",
+		logPath: executionLog,
 		output = "inherit",
 		skipSetup = false,
 	}: SetupWorktreeOptions = {},
@@ -798,7 +774,7 @@ export function setupWorktree(
 
 	const envSource = pathResolve(repoRoot, ".env");
 	const setupCommand = config.setupCommands.join(" && ");
-	const logPath = setupLogPath(worktreePath, logKind);
+	const logPath = executionLog ?? setupLogPath(worktreePath, logKind);
 
 	if (dryRun) {
 		console.log(
@@ -842,6 +818,7 @@ export function setupWorktree(
 				emit,
 				ignoreSetup,
 				logPath,
+				rotate: executionLog === undefined,
 				setupCommand,
 				worktreePath,
 			});
@@ -881,17 +858,20 @@ function runSetupLogged({
 	emit,
 	ignoreSetup,
 	logPath,
+	rotate,
 	setupCommand,
 	worktreePath,
 }: {
 	emit: EmitLine;
 	ignoreSetup: boolean;
 	logPath: string;
+	rotate: boolean;
 	setupCommand: string;
 	worktreePath: string;
 }): string | undefined {
 	const startedAt = Date.now();
-	const fd = openSetupLog(logPath);
+	emit(`  ▶ Running setup commands → ${displayPath(logPath)}`);
+	const fd = openSetupLog(logPath, rotate);
 
 	if (fd === -1) {
 		console.warn(`  ⚠ Could not open a setup log at ${logPath}; setup output is inherited.`);
@@ -909,13 +889,12 @@ function runSetupLogged({
 		}
 	}
 
+	const invocationOffset = statSync(logPath).size;
 	try {
-		appendFileSync(fd, setupLogHeader(setupCommand, worktreePath));
+		writeSync(fd, setupLogHeader(setupCommand, worktreePath));
 	} catch {
 		// Best-effort: a header that cannot be written must not stop the command.
 	}
-
-	emit(`  ▶ Running setup commands → ${displayPath(logPath)}`);
 
 	let failure: unknown;
 	try {
@@ -950,7 +929,7 @@ function runSetupLogged({
 	 * useful facts (exit status, signal). Both go into the message: the summary line first, then
 	 * the tail, so a failure reads the same whether or not the log captured anything.
 	 */
-	const tail = readSetupLogTail(logPath, setupFailureTailLines);
+	const tail = readSetupLogTail(logPath, setupFailureTailLines, invocationOffset);
 	const reason = singleLine(failure);
 	const detail =
 		tail === undefined
@@ -1039,6 +1018,7 @@ export interface PrepareIssueWorktreeOptions {
 	emit?: EmitLine;
 	/** `--setup-output` value; falls back to repository config, then `"log"`. */
 	output?: SetupOutput;
+	logPath?: string;
 }
 /**
  * Rebase a stale worktree onto its base, then prepare it for the issue phases.
@@ -1058,6 +1038,7 @@ export function prepareIssueWorktree(
 		emit: options.emit,
 		ignoreSetup,
 		logKind: "issue",
+		logPath: options.logPath,
 		output: resolveSetupOutput(options.output, "log"),
 		skipSetup,
 	});

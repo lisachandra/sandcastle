@@ -7,6 +7,8 @@ import { packageRoot } from "../runtime.js";
 
 /** Protocol line printed by `assets/agent-wrapper.sh` after a marker-backed run finishes. */
 export const MARKER_PROTOCOL_LINE = '{"sandcastleMarker":"completed"}';
+/** Emitted only after a clean inner exit without the required marker. */
+export const MISSING_MARKER_PROTOCOL_LINE = '{"sandcastleMarker":"missing"}';
 
 type StreamEvent = ReturnType<AgentProvider["parseStreamLine"]>[number];
 
@@ -43,7 +45,11 @@ type StreamEvent = ReturnType<AgentProvider["parseStreamLine"]>[number];
  *   );
  *   ```
  */
-export function withMarkerCompletion(inner: AgentProvider, markerPath: string): AgentProvider {
+export function withMarkerCompletion(
+	inner: AgentProvider,
+	markerPath: string,
+	onMissingMarker?: () => void,
+): AgentProvider {
 	const markerEnv = {
 		SANDCASTLE_MARKER_COMPLETED: markerPath.replaceAll("\\", "/"),
 	};
@@ -91,6 +97,10 @@ export function withMarkerCompletion(inner: AgentProvider, markerPath: string): 
 			? { parseSessionUsage: inner.parseSessionUsage }
 			: {}),
 		parseStreamLine(line: string): Array<StreamEvent> {
+			if (line.trim() === MISSING_MARKER_PROTOCOL_LINE) {
+				onMissingMarker?.();
+				return [];
+			}
 			const innerEvents = inner.parseStreamLine(line);
 			for (const event of innerEvents) {
 				if (event.type === "text") {

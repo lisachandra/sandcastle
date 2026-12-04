@@ -103,6 +103,11 @@ export interface SandcastleConfig {
 	dir: string;
 	/** Default reasoning effort when the environment does not set SANDCASTLE_EFFORT. */
 	effort: SandcastleEffort;
+	/** Execution groups share a worktree and conversation without creating integration batches. */
+	execution: {
+		groupSize: { max: number; target: number };
+		mode: "issue" | "grouped";
+	};
 	/** Integration composition: how the merge that commits an integration branch is made. */
 	integration: {
 		/**
@@ -275,6 +280,17 @@ export const sandcastleConfigSchema = z
 		baseBranch: z.string().optional(),
 		dir: z.string().optional(),
 		effort: effortSchema.optional(),
+		execution: z
+			.object({
+				mode: z.enum(["issue", "grouped"]).optional(),
+				groupSize: z
+					.object({
+						target: z.number().int().positive().optional(),
+						max: z.number().int().positive().optional(),
+					})
+					.optional(),
+			})
+			.optional(),
 		integration: z
 			.object({
 				mergeSubject: z.string().min(1).optional(),
@@ -355,6 +371,7 @@ const defaultConfig: SandcastleConfig = {
 	baseBranch: "main",
 	dir: ".sandcastle",
 	effort: "xhigh",
+	execution: { mode: "issue", groupSize: { target: 12, max: 20 } },
 	integration: {
 		mergeSubject: "chore(integration): integrate {source}",
 		verifyHooks: false,
@@ -477,6 +494,14 @@ export function loadConfig(repoRoot: string): ResolvedSandcastleConfig {
 		baseBranch: parsed.baseBranch ?? defaultConfig.baseBranch,
 		dir: parsed.dir ?? defaultConfig.dir,
 		effort: parsed.effort ?? defaultConfig.effort,
+		execution: {
+			mode: parsed.execution?.mode ?? defaultConfig.execution.mode,
+			groupSize: {
+				target:
+					parsed.execution?.groupSize?.target ?? defaultConfig.execution.groupSize.target,
+				max: parsed.execution?.groupSize?.max ?? defaultConfig.execution.groupSize.max,
+			},
+		},
 		integration: {
 			mergeSubject:
 				parsed.integration?.mergeSubject ?? defaultConfig.integration.mergeSubject,
@@ -516,6 +541,10 @@ export function loadConfig(repoRoot: string): ResolvedSandcastleConfig {
 		},
 		symlinks: parsed.symlinks ?? defaultConfig.symlinks,
 	};
+
+	if (merged.execution.groupSize.target > merged.execution.groupSize.max) {
+		throw new Error("execution.groupSize.target must not exceed execution.groupSize.max");
+	}
 
 	const promptDefaults: Record<PromptFileKey, string> = {
 		implement: pathResolve(packageRoot, "prompts", "implement-issue.md"),

@@ -210,6 +210,11 @@ export function laneArgs({ batch, options, profile }: LaneSpawnParams): Array<st
 	 * lane would run the three phases differently from a serial run. Both directions are forwarded:
 	 * `--no-single-session` overrides a repository default the child would otherwise reload.
 	 */
+	if (options.grouped === true) {
+		args.push("--grouped");
+	} else if (options.grouped === false) {
+		args.push("--no-grouped");
+	}
 	if (options.singleSession === true) {
 		args.push("--single-session");
 	} else if (options.singleSession === false) {

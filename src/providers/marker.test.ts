@@ -49,6 +49,15 @@ describe("withMarkerCompletion", () => {
 		assert.doesNotMatch(command.command, /--stdin/);
 	});
 
+	test("reports the missing-marker protocol without treating it as completion", () => {
+		let missing = 0;
+		const wrapped = withMarkerCompletion(inner, MARKER, () => {
+			missing++;
+		});
+		assert.deepEqual(wrapped.parseStreamLine('{"sandcastleMarker":"missing"}'), []);
+		assert.equal(missing, 1);
+	});
+
 	test("flushes buffered output from the marker protocol line", () => {
 		const wrapped = withMarkerCompletion(inner, MARKER);
 		assert.deepEqual(wrapped.parseStreamLine("hello"), [{ type: "text", text: "hi" }]);

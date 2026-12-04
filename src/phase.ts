@@ -13,23 +13,40 @@
  * that selection. Reading them once would freeze the model at the first attempt — the precise
  * failure the reload path exists to avoid.
  *
- * Deliberately not here: the planner. It runs with `Output.object`, which changes what the attempt
- * returns, so it is a different contract rather than a fifth caller of this one.
+ * Structured planners capture their validated output in the caller while sharing this same
+ * marker/session/retry contract.
  */
 
 import type { SandboxRunOptions, SandboxRunResult } from "@ai-hero/sandcastle";
 
+import { appendFileSync, mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+
 import { backendSupportsDigest, fileLogging } from "./logging.js";
-import { runMarkerPhase } from "./markers.js";
+import {
+	MissingCompletionMarkerError,
+	PhaseBudgetError,
+	resolvePhaseBudgetMs,
+	runMarkerPhase,
+} from "./markers.js";
+import { cancellation } from "./cancel.js";
+import type { CompletionContext } from "./prompts/completion.js";
 import { saveSession } from "./providers/session-store.js";
 import { runPhaseWithRetry } from "./retry.js";
-import { runSessioned } from "./session-resume.js";
-import type { ResolvedAgentStep } from "./types.js";
+import { resumableSession, runSessioned } from "./session-resume.js";
+import { backendSupportsResume, type ResolvedAgentStep } from "./types.js";
 
 /** Everything one phase attempt needs that changes per attempt. */
 export interface PhaseAttempt {
+	/**
+	 * Optional prerequisite wording retained by completion reminders (e.g. structured planner
+	 * output).
+	 */
+	completionContext?: CompletionContext;
 	/** Primary upstream log path; the digest lands beside it when the backend renders one. */
 	logPath: string;
+	/** Keep one operator-facing log when the caller owns a chronological execution log. */
+	digest?: boolean;
 	/** Absolute path of the completion marker this attempt must create last. */
 	marker: string;
 	/**
@@ -86,45 +103,91 @@ export interface PhaseAttempt {
 export async function runPhase(
 	label: string,
 	build: () => PhaseAttempt,
+	maxRetries?: number,
 ): Promise<SandboxRunResult> {
-	return runPhaseWithRetry(() => {
-		const attempt = build();
-		return runSessioned(
-			{ backend: attempt.selection.agentBackend, scope: attempt.scope },
-			({ capture, resumed }) =>
-				runMarkerPhase({
-					agentBackend: attempt.selection.agentBackend,
-					effort: attempt.selection.effort,
-					marker: attempt.marker,
-					model: attempt.selection.model,
-					name: attempt.name,
-					promptArgs: attempt.promptArgs,
-					promptFile: attempt.promptFile,
-					run: attempt.run,
-					runOptions: {
-						...(resumed === undefined ? {} : { resumeSession: resumed.sessionId }),
-						logging: fileLogging(attempt.logPath, {
-							digest: backendSupportsDigest(attempt.selection.agentBackend),
-							/*
-							 * Write-through: a run killed externally never reaches the attempt-end
-							 * persist in `runSessioned`, so the id must be durable the moment the
-							 * stream announces it.
-							 */
-							onSessionCaptured: (sessionId) =>
-								saveSession(attempt.scope, {
-									backend: attempt.selection.agentBackend,
-									sessionId,
+	return runPhaseWithRetry(
+		async () => {
+			const attempt = build();
+			const budgetMs = resolvePhaseBudgetMs();
+			const deadline = budgetMs > 0 ? Date.now() + budgetMs : undefined;
+			if (attempt.digest === false) {
+				mkdirSync(dirname(attempt.logPath), { recursive: true });
+				appendFileSync(
+					attempt.logPath,
+					`\n--- ${new Date().toISOString()} | ${label} attempt | ${attempt.selection.agentBackend} / ${attempt.selection.model} ---\n`,
+				);
+			}
+			const invoke = (reminder: boolean): Promise<SandboxRunResult> =>
+				runSessioned(
+					{ backend: attempt.selection.agentBackend, scope: attempt.scope },
+					({ capture, resumed }) =>
+						runMarkerPhase({
+							budgetMs:
+								deadline === undefined ? 0 : Math.max(1, deadline - Date.now()),
+							completionContext: { ...attempt.completionContext, reminder },
+							agentBackend: attempt.selection.agentBackend,
+							effort: attempt.selection.effort,
+							marker: attempt.marker,
+							model: attempt.selection.model,
+							name: attempt.name,
+							promptArgs: attempt.promptArgs,
+							promptFile: attempt.promptFile,
+							run: attempt.run,
+							runOptions: {
+								...(resumed === undefined
+									? {}
+									: { resumeSession: resumed.sessionId }),
+								logging: fileLogging(attempt.logPath, {
+									digest:
+										attempt.digest ??
+										backendSupportsDigest(attempt.selection.agentBackend),
+									/*
+									 * Write-through: a run killed externally never reaches the attempt-end
+									 * persist in `runSessioned`, so the id must be durable the moment the
+									 * stream announces it.
+									 */
+									onSessionCaptured: (sessionId) =>
+										saveSession(attempt.scope, {
+											backend: attempt.selection.agentBackend,
+											sessionId,
+										}),
+									sessionCapture: capture,
 								}),
-							sessionCapture: capture,
+							},
+							...(attempt.sessionScope === undefined
+								? {}
+								: { sessionScope: attempt.sessionScope }),
+							...(attempt.watchConfig === undefined
+								? {}
+								: { watchConfig: attempt.watchConfig }),
 						}),
-					},
-					...(attempt.sessionScope === undefined
-						? {}
-						: { sessionScope: attempt.sessionScope }),
-					...(attempt.watchConfig === undefined
-						? {}
-						: { watchConfig: attempt.watchConfig }),
-				}),
-		);
-	}, label);
+				);
+			try {
+				return await invoke(false);
+			} catch (err) {
+				if (!(err instanceof MissingCompletionMarkerError) || cancellation.requested()) {
+					throw err;
+				}
+				if (deadline !== undefined && Date.now() >= deadline) {
+					throw new PhaseBudgetError(budgetMs / 60_000);
+				}
+				if (
+					!backendSupportsResume(attempt.selection.agentBackend) ||
+					!resumableSession(attempt.scope, attempt.selection.agentBackend)
+				) {
+					console.warn(
+						`  ⚠ ${label}: marker missing; no resumable session for a focused reminder.`,
+					);
+					throw err;
+				}
+				const message = `  ↩ ${label}: completion marker missing; sending one same-session reminder.`;
+				console.warn(message);
+				mkdirSync(dirname(attempt.logPath), { recursive: true });
+				appendFileSync(attempt.logPath, `\n[${new Date().toISOString()}] ${message}\n`);
+				return invoke(true);
+			}
+		},
+		label,
+		maxRetries,
+	);
 }

@@ -18,8 +18,13 @@ An issue gets three separate agent conversations:
 
 Separate conversations are deliberate: the implementer reads the plan as a file rather than inheriting
 the reasoning, and the reviewer sees the diff rather than the intent. Each phase ends by writing a
-`.completed` marker; a clean exit without one counts as a failure, so a truncated run is not mistaken for
-success.
+`.completed` marker; a clean exit without one is not success. When a resumable session is available,
+the runner immediately sends one focused completion reminder in that same session, retaining the
+original requirements and remaining attempt budget. The agent must finish outstanding work and create
+the marker itself; Sandcastle never manufactures it. A failed reminder returns to normal retry/backoff.
+Crashes, cancellations, timeouts, and config reloads do not trigger completion reminders. This applies
+to issue phases, grouped execution, planners, and integration phases; structured output, review
+approval, and checkpoint gates remain mandatory.
 
 `sandcastle --issue 123` runs one issue. `sandcastle --issue all` plans and dispatches the unblocked
 backlog.
@@ -54,11 +59,15 @@ worktree so the agents inherit it. Legacy `SANDCASTLE_AGENT`, `SANDCASTLE_EFFORT
 `DIRAC_SANDCASTLE_MODEL` / `PI_SANDCASTLE_MODEL` are no longer read — setting them prints a warning
 pointing at the config key that replaced them (`SANDCASTLE_MODEL` is simply ignored).
 
-Setup commands run in each fresh worktree before the agents start. Output is logged to a per-worktree
-file rather than streamed, because an install that prints thousands of lines buries the agent's output;
-a failure prints the last 30 lines to the terminal, and stdin is closed so a command waiting for input
-fails instead of hanging an unattended run. Set `setupOutput: "inherit"` (or `--setup-output inherit`)
-when you want the old streaming behaviour.
+Setup commands run in each fresh worktree before implementation. Output appends to the owning
+issue, integration, or execution-group log; standalone setup uses `.sandcastle/logs/setup.log`.
+A failure prints up to 30 lines from that invocation, not old failures. Stdin is closed so a command
+waiting for input fails instead of hanging an unattended run. Set `setupOutput: "inherit"`
+(or `--setup-output inherit`) for streaming output.
+
+Worktree cleanup only delinks configured Sandcastle paths, never enumerates or delinks `node_modules`,
+and leaves real directories alone during delinking. Native deletion handles remaining links without
+following their targets. Failed cleanup retains the remaining directory for a retry.
 
 ## The queue
 
@@ -79,6 +88,39 @@ human step, and it is also what unblocks any batch waiting on this one.
 A **batch** is a named, ordered group, and its name _is_ its integration branch, so names are unique.
 Order inside a batch is a dependency: each member's branch is the next one's base. That is why
 parallelism is between batches only — members of one batch must stay serial.
+
+### Grouped execution (opt-in)
+
+```bash
+pnpm sandcastle queue run --grouped --name <batch> --land --create-pr --push-and-delete
+```
+
+An integration batch remains the large queue/PR boundary. Internal **execution groups** share one
+mandatory rolling planner, worktree, committed plan, resumable conversation, combined review, and
+chronological `group-<id>.log`. They never create extra queue batches or PRs. Target 12 is a preference,
+not a claim of optimal throughput; max 20 is the initial guardrail. Configure either:
+
+```ts
+execution: { mode: "grouped", groupSize: { target: 12, max: 20 } }
+```
+
+The planner selects a contiguous pending prefix, preserves order and acceptance criteria, and explains
+small coherent groups. After each group the runner refreshes the tail, including newly filed follow-ups.
+Implementation records per-issue committed checkpoints; review records every member against the same
+final head. Required repository checks remain mandatory, with targeted checks during development and
+shared final verification rather than automatic full checks per issue.
+
+Grouped mode requires all steps to use the same resumable backend (`zcode` or `dirac`). It implies shared
+sessions and rejects `--no-single-session`, `--no-resume`, `--phase`, `--force`, and `--worktree`.
+`--no-grouped` overrides a grouped configuration. An interrupted legacy member resumes through its
+existing issue path before untouched members are grouped. Re-run the same command after interruption;
+do not edit `.sandcastle/execution/` ledgers manually.
+
+Final reviewed compatibility branches remain available per issue for integration and closing lines.
+Conflicting refs, stale evidence, blocked reviews, dirty work, and failed pushes stop publication or
+cleanup. `--push-and-delete` atomically pushes the group and member refs before deleting the shared
+worktree once; `queue clean` also recognizes published groups and retains unfinished groups.
+This reduces orchestration overhead; it does not optimize emulator test implementations.
 
 Placement is done through the CLI, never by editing the JSON:
 

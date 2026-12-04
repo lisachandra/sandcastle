@@ -128,12 +128,13 @@ describe("queue prompt rules", () => {
 		});
 	});
 
-	test("an outgrown finding is left unplaced for the human's queue-shaping pass, not gated", () => {
+	test("unresolved executable findings join the current tail without creating small batches", () => {
 		withQueueEnabled(true, () => {
 			const rules = queueRulesForPrompt({ batch: "audio-seam-work" });
 
-			assert.match(rules, /tail growing faster than the head/u);
-			assert.match(rules, /leaving it unplaced for the human's queue-shaping pass/u);
+			assert.match(rules, /current batch tail/u);
+			assert.match(rules, /Do not create new integration batches/u);
+			assert.match(rules, /already-completed tickets/u);
 			assert.doesNotMatch(rules, /--gated/u);
 		});
 	});

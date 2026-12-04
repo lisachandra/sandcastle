@@ -199,6 +199,19 @@ describe("lane profiles", () => {
 });
 
 describe("lane argv", () => {
+	test("forwards explicit grouped policy unchanged to queue children", () => {
+		for (const flag of ["--grouped", "--no-grouped"]) {
+			const parsed = options([flash], ["queue", "run", flag]);
+			const args = laneArgs({
+				batch: "U2",
+				logPath: "unused.log",
+				options: parsed,
+				profile: flash,
+			});
+			assert.ok(args.includes(flag));
+		}
+	});
+
 	test("forwards behavior and withholds scheduling inputs", () => {
 		const base = options(
 			[flash, deep],

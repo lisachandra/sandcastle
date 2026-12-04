@@ -51,6 +51,17 @@ describe("completion prompt block", () => {
 		assert.match(rules, /no completion token, no marker path/u);
 	});
 
+	test("reminders preserve prerequisites and forbid invented evidence", () => {
+		const rules = completionRules("/tmp/planner.completed", {
+			before: "the plan is printed",
+			reminder: true,
+		});
+		assert.match(rules, /COMPLETION REMINDER/);
+		assert.match(rules, /once the plan is printed/);
+		assert.match(rules, /claim unfinished checks passed/);
+		assert.match(rules, /marker does not replace them/);
+	});
+
 	test("bakes the marker path into the argument a prompt substitutes", () => {
 		const args = completionPromptArgs("/tmp/m.completed", { before: "the plan is saved" });
 
