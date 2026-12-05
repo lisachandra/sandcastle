@@ -40,6 +40,10 @@ Sources:
 
 This is the final combined review. Individual issue or integration reviews do not replace it. Leave the branch ready for a human to merge: every correction committed, no conflict markers, no merge in progress. Merging it into the base branch is the human's act.
 
+## Verdict
+
+Write exactly one word to the completion marker, as the Completion section shows, after every correction is committed. `APPROVED` means the composed branch is ready for a human to merge. `BLOCKED` means it is not: a regression, an incompatible combination, or a finding you could not fix here. The runner reads only that marker; no comment or prose sets or changes the verdict. A `BLOCKED` integration is not reviewed again until corrections move the branch tip.
+
 ## Follow-up issues
 
 {{QUEUE_RULES}}

@@ -20,6 +20,26 @@ export interface CompletionContext {
 	before?: string;
 	/** Focused follow-up after a clean agent exit omitted the marker. */
 	reminder?: boolean;
+	/** A review phase: the marker must hold exactly `APPROVED` or `BLOCKED`. */
+	verdict?: boolean;
+}
+
+/** The reminder preamble, present only on the same-session follow-up after a missing marker. */
+function reminderLines(context: CompletionContext): Array<string> {
+	if (context.reminder !== true) {
+		return [];
+	}
+
+	return [
+		context.verdict === true
+			? "COMPLETION REMINDER: Your previous attempt ended without a valid verdict marker (exactly APPROVED or BLOCKED)."
+			: "COMPLETION REMINDER: Your previous attempt ended without the required completion marker.",
+		"Check whether every requirement of this phase is finished. If so, create the marker now.",
+		"Otherwise finish only the remaining work first. Do not repeat completed work, post duplicate",
+		"reports, or claim unfinished checks passed. Required structured output and review evidence",
+		"must still be supplied; the marker does not replace them.",
+		"",
+	];
 }
 
 /**
@@ -32,22 +52,35 @@ export interface CompletionContext {
  */
 export function completionRules(path: string, context: CompletionContext = {}): string {
 	const before = context.before ?? "every required step above is finished";
+	const directory = posix(dirname(path));
+	const file = posix(path);
+
+	if (context.verdict === true) {
+		return [
+			...reminderLines(context),
+			`Write your verdict to the completion marker as your final action, once ${before}:`,
+			"",
+			"```",
+			`mkdir -p "${directory}" && printf 'APPROVED\\n' > "${file}.tmp" && mv "${file}.tmp" "${file}"`,
+			"```",
+			"",
+			"Replace `APPROVED` with `BLOCKED` when the branch must not advance. The file holds exactly",
+			"one of those two words and nothing else: it is the runner's only verdict, and anything",
+			"else counts as no marker at all. Issue comments are reports for humans; the runner never",
+			"reads a verdict from them, and a comment that fails to post does not change this one.",
+			"",
+			"That file comes last: any process you spawned has already exited, nothing is still",
+			"running behind it, and your final response carries the summary — no completion token,",
+			"no marker path.",
+		].join("\n");
+	}
 
 	return [
-		...(context.reminder
-			? [
-					"COMPLETION REMINDER: Your previous attempt ended without the required completion marker.",
-					"Check whether every requirement of this phase is finished. If so, create the marker now.",
-					"Otherwise finish only the remaining work first. Do not repeat completed work, post duplicate",
-					"reports, or claim unfinished checks passed. Required structured output and review evidence",
-					"must still be supplied; the marker does not replace them.",
-					"",
-				]
-			: []),
+		...reminderLines(context),
 		`Create the completion marker as your final action, once ${before}:`,
 		"",
 		"```",
-		`mkdir -p "${posix(dirname(path))}" && touch "${posix(path)}"`,
+		`mkdir -p "${directory}" && touch "${file}"`,
 		"```",
 		"",
 		"That file is how the runner knows the phase is done, so it comes last: any process you",

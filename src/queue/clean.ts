@@ -36,7 +36,7 @@ import {
 import { integrationWorktreePath, readIntegrationManifest } from "../integration/manifest.js";
 import { resetIntegration } from "../integration/orchestrator.js";
 import { config, integrationsDir, worktreePathForBranch } from "../runtime.js";
-import { getLatestReviewMarker, isIssueComplete, type ReviewMarker } from "../state.js";
+import { isIssueApproved, isIssueComplete } from "../state.js";
 import { pruneWorktreeRegistrations, pushThenRemoveWorktree, removeWorktree } from "../worktree.js";
 import { fetchLiveQueueState, type LiveQueueState } from "./live.js";
 import {
@@ -162,23 +162,22 @@ function removalReason({
  *   still open and not approved is kept: it may yet run. `selections.batch` narrows the candidates
  *   to one batch's members, which is how a batch is cleaned right after it is composed.
  *
- *   `isComplete` and `reviewMarker` are the reader seams for the landed test, mirroring
- *   `selectIntegrations`' `readManifest`: the defaults read this checkout's phase state and shell out
- *   to `gh`, so a caller that only wants the selection arithmetic can supply its own and stay off the
- *   disk and the network.
+ *   `isComplete` and `isApproved` are the reader seams for the landed test, mirroring
+ *   `selectIntegrations`' `readManifest`: the defaults read this checkout's phase state, so a caller
+ *   that only wants the selection arithmetic can supply its own and stay off the disk.
  */
 export function selectIssueWorktrees({
 	isComplete = isIssueComplete,
 	live,
 	manifest,
-	reviewMarker = getLatestReviewMarker,
+	isApproved = isIssueApproved,
 	selections,
 	worktrees,
 }: {
+	isApproved?: (issue: string) => boolean;
 	isComplete?: (issue: string) => boolean;
 	live: LiveQueueState;
 	manifest: QueueManifest;
-	reviewMarker?: (issue: string) => undefined | ReviewMarker;
 	selections: CleanSelections;
 	worktrees: ReadonlyArray<RegisteredWorktree>;
 }): { kept: Array<KeptWorktree>; remove: Array<IssueWorktreeCandidate> } {
@@ -201,9 +200,7 @@ export function selectIssueWorktrees({
 			const ready =
 				group.status === "published" &&
 				members.length > 0 &&
-				members.every(
-					(member) => isComplete(member) && reviewMarker(member) === "APPROVED",
-				);
+				members.every((member) => isComplete(member) && isApproved(member));
 			const reason = ready
 				? removalReason({
 						closed: members.every(
@@ -254,7 +251,7 @@ export function selectIssueWorktrees({
 
 		const reason = removalReason({
 			closed: state?.state === "CLOSED",
-			landed: isComplete(issue) && reviewMarker(issue) === "APPROVED",
+			landed: isComplete(issue) && isApproved(issue),
 			selections,
 			stale: placement === undefined && state === undefined,
 		});
@@ -381,11 +378,7 @@ export function removeIssueWorktree(
 			throw new Error("Group review changed; refusing cleanup");
 		}
 		const members = group.plan!.issues.map((member) => member.issue);
-		if (
-			!members.every(
-				(member) => isIssueComplete(member) && getLatestReviewMarker(member) === "APPROVED",
-			)
-		) {
+		if (!members.every((member) => isIssueComplete(member) && isIssueApproved(member))) {
 			throw new Error("Group member approval changed; refusing cleanup");
 		}
 		if (selections.pushAndDelete) {

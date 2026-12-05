@@ -17,7 +17,7 @@ import { existsSync, rmSync } from "node:fs";
 
 import type { SetupOutput } from "../config.js";
 import { git, gitTry, hasUnmergedPaths, mergeInProgress, resolveCommit } from "../git.js";
-import { markerPath } from "../markers.js";
+import { InvalidReviewVerdictError, markerPath, readReviewVerdict } from "../markers.js";
 import { runPhase } from "../phase.js";
 import { queueRulesForPrompt } from "../prompts/queue.js";
 import { setupNoteFor } from "../prompts/setup-note.js";
@@ -161,6 +161,7 @@ export async function runIntegrationReview(
 ): Promise<SandboxRunResult> {
 	const scope = `${manifest.name}.review`;
 	return runPhase(`review integration ${manifest.name}`, () => ({
+		completionContext: { verdict: true },
 		logPath: integrationLogPath(manifest.name),
 		marker: markerPath(`${manifest.name}.review`),
 		name: `review integration ${manifest.name}`,
@@ -314,12 +315,21 @@ export async function continueIntegration(
 		 * done, and re-running it costs a full review budget to arrive at the same commit.
 		 */
 		const reviewHead = resolveCommit("HEAD", worktree);
-		if (manifest.reviewHead === reviewHead) {
+		if (manifest.reviewHead === reviewHead && manifest.reviewVerdict === "APPROVED") {
 			console.log(
 				`  ✓ Review already approved this branch tip (${reviewHead}); not re-running it.`,
 			);
+		} else if (manifest.reviewHead === reviewHead && manifest.reviewVerdict === "BLOCKED") {
+			// A deliberate rejection of this exact tree is not retried; corrections move HEAD.
+			manifest.status = "reviewing";
+			throw new Error(
+				`Integration review BLOCKED this branch tip (${reviewHead}). Commit corrections in ${worktree}, then resume.`,
+			);
 		} else {
 			manifest.status = "reviewing";
+			// A replacement review voids the verdict it replaces before it starts.
+			delete manifest.reviewVerdict;
+			delete manifest.reviewHead;
 			writeIntegrationManifest(manifest);
 			await merged.runIntegrationReview(
 				manifest,
@@ -329,8 +339,19 @@ export async function continueIntegration(
 				steps?.integrationReview,
 				setupNote,
 			);
+			const verdict = readReviewVerdict(markerPath(`${manifest.name}.review`));
+			if (verdict === undefined) {
+				throw new InvalidReviewVerdictError(`review integration ${manifest.name}`);
+			}
+
 			manifest.reviewHead = resolveCommit("HEAD", worktree);
+			manifest.reviewVerdict = verdict;
 			writeIntegrationManifest(manifest);
+			if (verdict === "BLOCKED") {
+				throw new Error(
+					`Integration review BLOCKED ${manifest.branch}; it is not ready for human merge.`,
+				);
+			}
 		}
 
 		assertCleanMergeResolution(manifest);
@@ -390,8 +411,8 @@ export async function continueIntegration(
 /**
  * Create a new integration manifest from named sources and run it through composition.
  *
- * Requires at least one source. `issues` sources must have an APPROVED review marker unless
- * `allowUnreviewed` is set; `integrations` sources must be ready-for-human-merge.
+ * Requires at least one source. `issues` sources must have a recorded APPROVED review verdict
+ * unless `allowUnreviewed` is set; `integrations` sources must be ready-for-human-merge.
  *
  * @rejects {Error} When no source is named, a source cannot be resolved, or the composition
  *                    run fails.

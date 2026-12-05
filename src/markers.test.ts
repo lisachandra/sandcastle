@@ -6,7 +6,14 @@ import { join } from "node:path";
 import { afterEach, describe, test } from "vitest";
 
 import { CancelError, cancellation } from "./cancel.js";
-import { PhaseBudgetError, resolvePhaseBudgetMs, runMarkerPhase } from "./markers.js";
+import {
+	InvalidReviewVerdictError,
+	MissingCompletionMarkerError,
+	PhaseBudgetError,
+	readReviewVerdict,
+	resolvePhaseBudgetMs,
+	runMarkerPhase,
+} from "./markers.js";
 import { ConfigReloadError } from "./reload.js";
 import { isFatalProviderError } from "./retry.js";
 import { registerTestHooks } from "./test-helpers.js";
@@ -208,6 +215,81 @@ describe("phase budget", () => {
 				},
 			}),
 			/agent crashed before finishing/,
+		);
+	});
+
+	test("a verdict phase accepts APPROVED or BLOCKED with surrounding whitespace", async () => {
+		process.env.SANDCASTLE_PHASE_BUDGET_MINUTES = "0";
+		for (const content of ["APPROVED", "  BLOCKED\n", "\nAPPROVED\r\n"]) {
+			const marker = markerPathFor();
+			await runMarkerPhase({
+				agentBackend: "dirac",
+				completionContext: { verdict: true },
+				effort: "high",
+				marker,
+				model: "m",
+				name: "review test",
+				promptArgs: {},
+				promptFile: "unused.md",
+				run: async () => {
+					writeFileSync(marker, content);
+					return { commits: [] } as never;
+				},
+			});
+			assert.equal(readReviewVerdict(marker), content.trim());
+		}
+	});
+
+	test("a verdict phase rejects an empty, prose, or unknown marker as missing", async () => {
+		process.env.SANDCASTLE_PHASE_BUDGET_MINUTES = "0";
+		for (const content of [
+			"",
+			"approved",
+			"APPROVED with notes",
+			"Sandcastle-Review: APPROVED",
+		]) {
+			const marker = markerPathFor();
+			await assert.rejects(
+				runMarkerPhase({
+					agentBackend: "dirac",
+					completionContext: { verdict: true },
+					effort: "high",
+					marker,
+					model: "m",
+					name: "review test",
+					promptArgs: {},
+					promptFile: "unused.md",
+					run: async () => {
+						writeFileSync(marker, content);
+						return { commits: [] } as never;
+					},
+				}),
+				(error: unknown) =>
+					error instanceof InvalidReviewVerdictError &&
+					error instanceof MissingCompletionMarkerError,
+			);
+		}
+	});
+
+	test("a kill after an invalid verdict is not rescued as complete", async () => {
+		process.env.SANDCASTLE_PHASE_BUDGET_MINUTES = "0";
+		const marker = markerPathFor();
+		await assert.rejects(
+			runMarkerPhase({
+				agentBackend: "dirac",
+				completionContext: { verdict: true },
+				effort: "high",
+				marker,
+				model: "m",
+				name: "review test",
+				promptArgs: {},
+				promptFile: "unused.md",
+				run: async () => {
+					writeFileSync(marker, "");
+					throw new Error("agent crashed after touching");
+				},
+			}),
+			InvalidReviewVerdictError,
 		);
 	});
 

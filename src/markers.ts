@@ -12,18 +12,20 @@ import {
 	StructuredOutputError,
 } from "@ai-hero/sandcastle";
 
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, resolve as pathResolve } from "node:path";
 
 import { createAgent, scopeForMarkerPath } from "./agent.js";
 import { CancelError, cancellation } from "./cancel.js";
 import { assertWithin } from "./containment.js";
+import { InvalidReviewVerdictError } from "./invalid-review-verdict.js";
 import { MissingCompletionMarkerError } from "./missing-completion-marker.js";
 import { type CompletionContext, completionRules } from "./prompts/completion.js";
 import { ConfigReloadError, resolveReloadCheckMs } from "./reload.js";
 import { config, stateRoot } from "./runtime.js";
-import type { AgentBackend } from "./types.js";
+import type { AgentBackend, ReviewVerdict } from "./types.js";
 
+export { InvalidReviewVerdictError } from "./invalid-review-verdict.js";
 export { MissingCompletionMarkerError } from "./missing-completion-marker.js";
 
 export function markersDir(): string {
@@ -53,6 +55,35 @@ export function clearMarker(path: string): void {
 
 export function markerExists(path: string): boolean {
 	return existsSync(path);
+}
+
+/**
+ * - The verdict a review marker carries.
+ * - @param path - Host path of the review's completion marker.
+ * - @returns `APPROVED` or `BLOCKED`, or `undefined` when the file is absent or holds anything else.
+ * - @remarks Surrounding whitespace is tolerated; casing, prose, and prefixes are not. The marker is
+ *   the reviewer's only authoritative verdict, so a near miss is a protocol failure rather than a
+ *   guess.
+ */
+export function readReviewVerdict(path: string): ReviewVerdict | undefined {
+	if (!existsSync(path)) {
+		return undefined;
+	}
+
+	const content = readFileSync(path, "utf-8").trim();
+	return content === "APPROVED" || content === "BLOCKED" ? content : undefined;
+}
+
+/** Whether the marker at `path` completes its phase: present, and a valid verdict when one is owed. */
+function markerSatisfied(path: string, verdict: boolean): boolean {
+	return verdict ? readReviewVerdict(path) !== undefined : markerExists(path);
+}
+
+/** The error for an unsatisfied marker: an invalid verdict is named apart from an absent file. */
+function unsatisfiedMarkerError(path: string, name: string): MissingCompletionMarkerError {
+	return markerExists(path)
+		? new InvalidReviewVerdictError(name)
+		: new MissingCompletionMarkerError(name);
 }
 
 /**
@@ -121,6 +152,9 @@ export class PhaseBudgetError extends Error {
  * stays lively — polling a hung install, emitting wrapper keep-alives — never trips upstream's idle
  * watchdog and a phase can hang forever.
  *
+ * A review attempt (`completionContext.verdict`) completes only when the marker holds exactly
+ * `APPROVED` or `BLOCKED`; anything else rejects with {@link InvalidReviewVerdictError}.
+ *
  * @rejects {Error} When the phase finishes without a completion marker.
  * @rejects {PhaseBudgetError} When the attempt exceeds its wall-clock budget.
  */
@@ -158,6 +192,7 @@ export async function runMarkerPhase(params: {
 	watchConfig?: () => string | undefined;
 }): Promise<SandboxRunResult> {
 	clearMarker(params.marker);
+	const verdict = params.completionContext?.verdict === true;
 	let missingMarker = false;
 	// The marker scope doubles as the session-store scope, keyed per issue+phase.
 	const agent = createAgent(params.agentBackend, params.model, params.effort, params.marker, {
@@ -230,8 +265,8 @@ export async function runMarkerPhase(params: {
 			signal: controller.signal,
 		});
 
-		if (!markerExists(params.marker)) {
-			throw new MissingCompletionMarkerError(params.name);
+		if (!markerSatisfied(params.marker, verdict)) {
+			throw unsatisfiedMarkerError(params.marker, params.name);
 		}
 
 		return result;
@@ -247,7 +282,7 @@ export async function runMarkerPhase(params: {
 		 * For ordinary phases upstream collects commits after the abort, so an empty list is the
 		 * honest value and the implement caller unions it with previously recorded attempts.
 		 */
-		if (markerExists(params.marker) && !(err instanceof StructuredOutputError)) {
+		if (markerSatisfied(params.marker, verdict) && !(err instanceof StructuredOutputError)) {
 			console.warn(
 				`  ⚠ ${params.name} ${err instanceof PhaseBudgetError ? "hit the phase budget" : "failed"}, ` +
 					"but the completion marker exists — treating the attempt as complete.",
@@ -259,7 +294,10 @@ export async function runMarkerPhase(params: {
 			throw controller.signal.reason;
 		}
 		if (missingMarker) {
-			throw new MissingCompletionMarkerError(params.name);
+			throw unsatisfiedMarkerError(params.marker, params.name);
+		}
+		if (verdict && markerExists(params.marker)) {
+			throw new InvalidReviewVerdictError(params.name);
 		}
 		throw err;
 	} finally {

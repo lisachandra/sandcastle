@@ -46,6 +46,8 @@ export const groupLedgerSchema = z.object({
 	),
 	status: z.enum(["planning", "running", "reviewed", "published", "cleaned"]),
 	reviewHead: z.string().optional(),
+	/** The combined review's verdict; absent until a review completes or once a new one starts. */
+	reviewVerdict: z.enum(["APPROVED", "BLOCKED"]).optional(),
 	selections: z
 		.object({
 			design: z
@@ -201,6 +203,7 @@ export function checkpointGroup(
 		}
 		group.phases.review = false;
 		delete group.reviewHead;
+		delete group.reviewVerdict;
 	}
 	writeGroup(group);
 }

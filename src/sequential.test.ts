@@ -51,6 +51,7 @@ describe("sequential issue workflow", () => {
 				design: "done",
 				implement: "done",
 				review: "done",
+				reviewExtra: { verdict: "APPROVED" },
 			}),
 		);
 
@@ -82,12 +83,6 @@ describe("sequential issue workflow", () => {
 				return "";
 			},
 			sync: (command) => {
-				if (command.includes("comments")) {
-					return JSON.stringify({
-						comments: [{ body: "Sandcastle-Review: APPROVED" }],
-					});
-				}
-
 				if (command.includes("gh issue view")) {
 					return JSON.stringify({ labels: [], title: "title" });
 				}
@@ -161,12 +156,6 @@ describe("sequential issue workflow", () => {
 				return "";
 			},
 			sync: (command) => {
-				if (command.includes("comments")) {
-					return JSON.stringify({
-						comments: [{ body: "Sandcastle-Review: BLOCKED" }],
-					});
-				}
-
 				if (command.includes("gh issue view")) {
 					return JSON.stringify({ labels: [], title: "title" });
 				}
@@ -184,6 +173,7 @@ describe("sequential issue workflow", () => {
 				markerPath(`${issue}.implement`),
 				markerPath(`${issue}.review`),
 			],
+			"BLOCKED",
 		);
 
 		await assert.rejects(
@@ -209,6 +199,7 @@ describe("sequential issue workflow", () => {
 				design: "done",
 				implement: "done",
 				review: "done",
+				reviewExtra: { verdict: "APPROVED" },
 			}),
 		);
 
@@ -239,15 +230,7 @@ describe("sequential issue workflow", () => {
 
 				return "";
 			},
-			sync: (command) => {
-				if (command.includes("comments")) {
-					return JSON.stringify({
-						comments: [{ body: "Sandcastle-Review: APPROVED" }],
-					});
-				}
-
-				return JSON.stringify({ labels: [], title: "title" });
-			},
+			sync: () => JSON.stringify({ labels: [], title: "title" }),
 		});
 
 		await runSequentialIssues([issue], "main", "test-model", "low", "dirac", true);
@@ -476,15 +459,7 @@ describe("chain rewind guard", () => {
 
 				return "";
 			},
-			sync: (command) => {
-				if (command.includes("comments")) {
-					return JSON.stringify({
-						comments: [{ body: "Sandcastle-Review: APPROVED" }],
-					});
-				}
-
-				return "";
-			},
+			sync: () => "",
 		});
 	}
 
@@ -511,6 +486,7 @@ describe("chain rewind guard", () => {
 				design: "done",
 				implement: "done",
 				review: "done",
+				reviewExtra: { verdict: "APPROVED" },
 			}),
 		);
 		stubRewindingGit(member, "sandcastle/issue-other");
@@ -546,6 +522,7 @@ describe("chain rewind guard", () => {
 				design: "done",
 				implement: "done",
 				review: "done",
+				reviewExtra: { verdict: "APPROVED" },
 			}),
 		);
 		stubRewindingGit(member, "sandcastle/issue-other");

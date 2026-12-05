@@ -3,9 +3,11 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "vitest";
 
+import { config } from "./runtime.js";
 import { evaluatePhase, evaluatePhases, type PhaseEvaluationInput } from "./evaluate.js";
 import {
 	cleanupIssueArtifacts,
+	gitStub,
 	makeState,
 	plansDir,
 	registerTestHooks,
@@ -206,10 +208,63 @@ describe("phase evaluation", () => {
 		const implementDone = makeState(issue, { implement: "done" });
 		assert.equal(review(implementDone, issue, worktree, reasons), "start");
 
-		const reviewDone = makeState(issue, { implement: "done", review: "done" });
+		const reviewDone = makeState(issue, {
+			implement: "done",
+			review: "done",
+			reviewExtra: { verdict: "APPROVED" },
+		});
 		assert.equal(review(reviewDone, issue, worktree, reasons), "skip");
 
 		rmSync(worktree, { force: true, recursive: true });
+	});
+
+	test("a completed review reruns only when its recorded verdict no longer stands", () => {
+		const issue = uniqueIssue();
+		const worktree = join(tmpRoot, `wt-verdict-${issue}`);
+		mkdirSync(worktree, { recursive: true });
+		const reasons = { design: "", implement: "", review: "" };
+		const reviewedAt = "a".repeat(40);
+		let tip = reviewedAt;
+		gitStub({
+			file: (argv) =>
+				argv[0] === "show-ref"
+					? ""
+					: argv[0] === "rev-parse"
+						? tip
+						: argv[0] === "rev-list"
+							? "1"
+							: undefined,
+		});
+		const reviewed = (reviewExtra?: Record<string, unknown>) =>
+			makeState(issue, {
+				implement: "done",
+				review: "done",
+				...(reviewExtra === undefined ? {} : { reviewExtra }),
+			});
+
+		try {
+			assert.equal(review(reviewed(), issue, worktree, reasons), "start");
+			assert.match(reasons.review, /no verdict/u, "a legacy review is re-run, not trusted");
+
+			const blocked = reviewed({ head: reviewedAt, verdict: "BLOCKED" });
+			assert.equal(
+				review(blocked, issue, worktree, reasons),
+				"skip",
+				"a BLOCKED verdict is a decision, not a retry",
+			);
+
+			const approved = reviewed({ head: reviewedAt, verdict: "APPROVED" });
+			tip = "b".repeat(40);
+			assert.equal(review(blocked, issue, worktree, reasons), "start");
+			assert.match(reasons.review, /BLOCKED and the branch has moved/u);
+			assert.equal(review(approved, issue, worktree, reasons), "skip", "off by default");
+
+			config.review.requireReviewedHead = true;
+			assert.equal(review(approved, issue, worktree, reasons), "start");
+			assert.match(reasons.review, /requireReviewedHead/u);
+		} finally {
+			rmSync(worktree, { force: true, recursive: true });
+		}
 	});
 
 	test("evaluatePhases supports phase isolation and force overrides", () => {

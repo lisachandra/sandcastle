@@ -2,7 +2,7 @@
 export class MissingCompletionMarkerError extends Error {
 	public override name = "MissingCompletionMarkerError";
 
-	constructor(name: string) {
-		super(`${name} finished without a completion marker.`);
+	constructor(name: string, message = `${name} finished without a completion marker.`) {
+		super(message);
 	}
 }

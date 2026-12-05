@@ -73,12 +73,12 @@ function worktree(issueNumber: string): { branch: string; path: string } {
 
 /*
  * Selection is arithmetic over the state the caller passes in, so every spec here supplies the two
- * readers rather than letting the defaults read this checkout's `.sandcastle/state` and shell out to
- * `gh`. Without them a spec only passes on a host whose state directory does not happen to contain
+ * readers rather than letting the defaults read this checkout's `.sandcastle/state`. Without them a
+ * spec only passes on a host whose state directory does not happen to contain
  * the issue numbers it names, which is how one leaked `state/5.json` turned an unrelated spec red.
  */
 const notComplete = (): boolean => false;
-const neverLanded = { isComplete: notComplete, reviewMarker: (): undefined => undefined } as const;
+const neverLanded = { isApproved: (): boolean => false, isComplete: notComplete } as const;
 
 describe("queue clean", () => {
 	test("selects a CLOSED issue's worktree under --closed and keeps the rest", () => {
@@ -124,7 +124,7 @@ describe("queue clean", () => {
 			isComplete: () => true,
 			live: live(issue("14")),
 			manifest: manifest({ sequences: [{ issues: ["14"], name: "U2" }] }),
-			reviewMarker: () => "APPROVED",
+			isApproved: () => true,
 			selections: { ...off, landed: true },
 			worktrees: [landed],
 		});
@@ -143,7 +143,7 @@ describe("queue clean", () => {
 			isComplete: () => true,
 			live: live(issue("15")),
 			manifest: manifest({ sequences: [{ issues: ["15"], name: "U2" }] }),
-			reviewMarker: () => "BLOCKED",
+			isApproved: () => false,
 			selections: { ...off, landed: true },
 			worktrees: [blocked],
 		});

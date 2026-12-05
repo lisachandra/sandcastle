@@ -3,13 +3,15 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "vitest";
 
+import { config, io } from "./runtime.js";
 import {
-	getLatestReviewMarker,
+	isIssueApproved,
 	isIssueBlocked,
 	isIssueComplete,
 	isReviewComplete,
 	readState,
 	recordedCommits,
+	recordedReviewVerdict,
 	unionCommits,
 	updatePhase,
 	writeState,
@@ -20,7 +22,6 @@ import {
 	makeState,
 	registerTestHooks,
 	stateDir,
-	stubExecSync,
 	uniqueIssue,
 } from "./test-helpers.js";
 
@@ -45,7 +46,7 @@ describe("phase state", () => {
 		cleanupIssueArtifacts(issue);
 	});
 
-	test("isIssueComplete and review markers", () => {
+	test("isIssueComplete reads recorded phase state", () => {
 		const issue = uniqueIssue();
 		assert.equal(isIssueComplete(issue), false);
 
@@ -59,43 +60,87 @@ describe("phase state", () => {
 		);
 		assert.equal(isIssueComplete(issue), true);
 
-		stubExecSync(
-			JSON.stringify({
-				comments: [
-					{ body: "Sandcastle-Review: BLOCKED" },
-					{ body: "noise" },
-					{ body: "## Review\r\n\r\n`Sandcastle-Review: APPROVED`\r\n\r\nDetails" },
-					{ body: "Quoting `Sandcastle-Review: BLOCKED` in prose" },
-					{ body: "Sandcastle-Review: BLOCKED`" },
-				],
-			}),
-		);
-		assert.equal(getLatestReviewMarker(issue), "APPROVED");
-		assert.equal(isIssueBlocked(issue), false);
-
-		stubExecSync(
-			JSON.stringify({
-				comments: [{ body: "Sandcastle-Review: BLOCKED" }],
-			}),
-		);
-		assert.equal(isIssueBlocked(issue), true);
-
 		cleanupIssueArtifacts(issue);
 	});
 
-	test("standalone bold review markers are recognized without accepting prose or mismatched wrappers", () => {
+	test("review verdicts come from recorded state, never from issue comments", () => {
 		const issue = uniqueIssue();
-		stubExecSync(
-			JSON.stringify({
-				comments: [
-					{ body: "Sandcastle-Review: BLOCKED" },
-					{ body: "**Sandcastle-Review: APPROVED**" },
-					{ body: "Quoting **Sandcastle-Review: BLOCKED** in prose" },
-					{ body: "**Sandcastle-Review: BLOCKED`" },
-				],
-			}),
-		);
-		assert.equal(getLatestReviewMarker(issue), "APPROVED");
+		try {
+			// Any comment read would throw: the verdict must not touch the network.
+			io.execSync = (() => {
+				throw new Error("comments must not be read");
+			}) as unknown as typeof io.execSync;
+
+			const reviewed = (reviewExtra?: Record<string, unknown>) =>
+				makeState(issue, {
+					commits: ["abc"],
+					design: "done",
+					implement: "done",
+					review: "done",
+					...(reviewExtra === undefined ? {} : { reviewExtra }),
+				});
+
+			writeState(reviewed({ head: "a".repeat(40), verdict: "APPROVED" }));
+			assert.equal(recordedReviewVerdict(readState(issue)), "APPROVED");
+			assert.equal(isIssueApproved(issue), true);
+			assert.equal(isIssueBlocked(issue), false);
+
+			writeState(reviewed({ head: "a".repeat(40), verdict: "BLOCKED" }));
+			assert.equal(isIssueApproved(issue), false);
+			assert.equal(isIssueBlocked(issue), true);
+
+			writeState(reviewed({ commentPosted: true }));
+			assert.equal(recordedReviewVerdict(readState(issue)), undefined);
+			assert.equal(
+				isIssueApproved(issue),
+				false,
+				"a legacy review without a verdict must rerun",
+			);
+			assert.equal(isIssueBlocked(issue), false);
+
+			const failed = reviewed({ verdict: "APPROVED" });
+			failed.phases.review.status = "failed";
+			writeState(failed);
+			assert.equal(isIssueApproved(issue), false, "a voided review authorizes nothing");
+		} finally {
+			cleanupIssueArtifacts(issue);
+		}
+	});
+
+	test("requireReviewedHead binds approval to the commit it was given at", () => {
+		const issue = uniqueIssue();
+		const head = "a".repeat(40);
+		let tip = head;
+		try {
+			gitStub({
+				file: (argv) =>
+					argv[0] === "show-ref" ? "" : argv[0] === "rev-parse" ? tip : undefined,
+			});
+			writeState(
+				makeState(issue, {
+					commits: ["abc"],
+					design: "done",
+					implement: "done",
+					review: "done",
+					reviewExtra: { head, verdict: "APPROVED" },
+				}),
+			);
+
+			assert.equal(
+				isIssueApproved(issue),
+				true,
+				"off by default: a moved branch stays approved",
+			);
+			tip = "b".repeat(40);
+			assert.equal(isIssueApproved(issue), true);
+
+			config.review.requireReviewedHead = true;
+			assert.equal(isIssueApproved(issue), false, "opted in: the moved branch needs review");
+			tip = head;
+			assert.equal(isIssueApproved(issue), true);
+		} finally {
+			cleanupIssueArtifacts(issue);
+		}
 	});
 
 	test("recorded commits are combined, never replaced", () => {

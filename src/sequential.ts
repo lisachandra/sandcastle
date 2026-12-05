@@ -18,7 +18,7 @@ import {
 } from "./git.js";
 import { runSingleIssue } from "./issue.js";
 import { normalizedPath, worktreePathForBranch } from "./runtime.js";
-import { getLatestReviewMarker, isIssueBlocked, isIssueComplete } from "./state.js";
+import { isIssueApproved, isIssueBlocked, isIssueComplete } from "./state.js";
 import type { AgentBackend, AgentPhaseName, AgentStepsConfig, ResolvedAgentStep } from "./types.js";
 import type { EmitLine } from "./worktree.js";
 import { pushThenRemoveWorktree } from "./worktree.js";
@@ -251,7 +251,7 @@ export async function processSequentialIssue({
 		resume &&
 		(worktree === undefined || worktree === "") &&
 		isIssueComplete(issueNumber) &&
-		getLatestReviewMarker(issueNumber) === "APPROVED"
+		isIssueApproved(issueNumber)
 	) {
 		const tip = branchTip(branchName);
 		if (tip !== undefined) {

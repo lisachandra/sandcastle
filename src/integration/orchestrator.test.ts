@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import type { SandboxRunResult } from "@ai-hero/sandcastle";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, test } from "vitest";
 
+import { markerPath } from "../markers.js";
 import { emptyRun, gitStub, integrationsDir, registerTestHooks } from "../test-helpers.js";
 import type { IntegrationManifest } from "../types.js";
 import type { SetupWorktreeOptions } from "../worktree.js";
@@ -10,6 +12,16 @@ import { integrationLogPath } from "./manifest.js";
 import { continueIntegration, prepareIntegrationWorktree } from "./orchestrator.js";
 
 registerTestHooks();
+
+/** A review double that completes the way the reviewer does: by writing its verdict to the marker. */
+function verdictRun(verdict = "APPROVED") {
+	return async (manifest: IntegrationManifest): Promise<SandboxRunResult> => {
+		const marker = markerPath(`${manifest.name}.review`);
+		mkdirSync(dirname(marker), { recursive: true });
+		writeFileSync(marker, `${verdict}\n`, "utf-8");
+		return emptyRun();
+	};
+}
 
 function makeManifest(name: string): IntegrationManifest {
 	return {
@@ -117,9 +129,9 @@ describe("orchestrator state machine", () => {
 				conflictResolverRan = true;
 				return emptyRun();
 			},
-			runIntegrationReview: async () => {
+			runIntegrationReview: async (target: IntegrationManifest) => {
 				reviewRan = true;
-				return emptyRun();
+				return verdictRun()(target);
 			},
 		};
 
@@ -197,7 +209,7 @@ describe("orchestrator state machine", () => {
 		await continueIntegration(manifest, "m", "low", "dirac", false, false, undefined, true, {
 			prepareWorktree: () => undefined,
 			runConflictResolver: async () => emptyRun(),
-			runIntegrationReview: async () => emptyRun(),
+			runIntegrationReview: verdictRun(),
 		});
 
 		assert.equal(stashCommands.length, 1, "the drift was stashed rather than fatal");
@@ -249,7 +261,7 @@ describe("orchestrator state machine", () => {
 		await continueIntegration(manifest, "m", "low", "dirac", false, false, undefined, false, {
 			prepareWorktree: () => undefined,
 			runConflictResolver: async () => emptyRun(),
-			runIntegrationReview: async () => emptyRun(),
+			runIntegrationReview: verdictRun(),
 		});
 
 		assert.equal(stashCommands.length, 1, "the drift was stashed rather than fatal");
@@ -310,7 +322,7 @@ describe("orchestrator state machine", () => {
 		await continueIntegration(manifest, "m", "low", "dirac", false, false, undefined, true, {
 			prepareWorktree: () => undefined,
 			runConflictResolver: async () => emptyRun(),
-			runIntegrationReview: async () => emptyRun(),
+			runIntegrationReview: verdictRun(),
 		});
 
 		assert.equal(stashed, false, "a branch-invisible difference must not be stashed");
@@ -357,7 +369,7 @@ describe("orchestrator state machine", () => {
 				continueIntegration(manifest, "m", "low", "dirac", false, false, undefined, true, {
 					prepareWorktree: () => undefined,
 					runConflictResolver: async () => emptyRun(),
-					runIntegrationReview: async () => emptyRun(),
+					runIntegrationReview: verdictRun(),
 				}),
 			/Could not quarantine every uncommitted change/,
 		);
@@ -372,6 +384,7 @@ describe("orchestrator state machine", () => {
 		mkdirSync(worktree, { recursive: true });
 		const manifest = makeManifest(name);
 		manifest.reviewHead = "deadbeef1234";
+		manifest.reviewVerdict = "APPROVED";
 
 		let reviewRan = false;
 		gitStub({
@@ -395,9 +408,9 @@ describe("orchestrator state machine", () => {
 		await continueIntegration(manifest, "m", "low", "dirac", false, false, undefined, true, {
 			prepareWorktree: () => undefined,
 			runConflictResolver: async () => emptyRun(),
-			runIntegrationReview: async () => {
+			runIntegrationReview: async (target: IntegrationManifest) => {
 				reviewRan = true;
-				return emptyRun();
+				return verdictRun()(target);
 			},
 		});
 
@@ -502,7 +515,7 @@ describe("orchestrator state machine", () => {
 						resolverRan = true;
 						return emptyRun();
 					},
-					runIntegrationReview: async () => emptyRun(),
+					runIntegrationReview: verdictRun(),
 				}),
 			/Conflict resolver did not complete the merge for issue-1\./,
 		);
@@ -574,7 +587,7 @@ describe("orchestrator state machine", () => {
 				continueIntegration(manifest, "m", "low", "dirac", false, false, undefined, false, {
 					prepareWorktree: () => undefined,
 					runConflictResolver: async () => emptyRun(),
-					runIntegrationReview: async () => emptyRun(),
+					runIntegrationReview: verdictRun(),
 				}),
 			/would overwrite[\s\S]*--quarantine-drift/u,
 		);
@@ -629,9 +642,9 @@ describe("orchestrator state machine", () => {
 		await continueIntegration(manifest, "m", "low", "dirac", false, false, undefined, true, {
 			prepareWorktree: () => undefined,
 			runConflictResolver: async () => emptyRun(),
-			runIntegrationReview: async () => {
+			runIntegrationReview: async (target: IntegrationManifest) => {
 				reviewed += 1;
-				return emptyRun();
+				return verdictRun()(target);
 			},
 		});
 
@@ -671,10 +684,99 @@ describe("orchestrator state machine", () => {
 		await continueIntegration(manifest, "m", "low", "dirac", false, false, undefined, true, {
 			prepareWorktree: () => undefined,
 			runConflictResolver: async () => emptyRun(),
-			runIntegrationReview: async () => emptyRun(),
+			runIntegrationReview: verdictRun(),
 		});
 
 		assert.equal(manifest.reviewHead, "deadbeef1234");
+		assert.equal(manifest.reviewVerdict, "APPROVED");
+
+		rmSync(join(integrationsDir, name), { force: true, recursive: true });
+	});
+
+	test("a BLOCKED verdict withholds the hand-off and is not retried until the tip moves", async () => {
+		const name = `orchestrate-blocked-${Date.now()}`;
+		const worktree = join(integrationsDir, name, "worktree");
+		mkdirSync(worktree, { recursive: true });
+		const manifest = makeManifest(name);
+		let tip = "deadbeef1234";
+
+		gitStub({
+			file: (args) => {
+				if (args[0] === "rev-parse" && args[1] === "--verify") {
+					return tip;
+				}
+
+				if (args[0] === "rev-parse" && args[1] === "--git-dir") {
+					return ".git";
+				}
+
+				return "";
+			},
+		});
+
+		let reviews = 0;
+		const deps = (verdict: string) => ({
+			prepareWorktree: () => undefined,
+			runConflictResolver: async () => emptyRun(),
+			runIntegrationReview: async (target: IntegrationManifest) => {
+				reviews += 1;
+				return verdictRun(verdict)(target);
+			},
+		});
+		const resume = async (verdict: string) =>
+			continueIntegration(
+				manifest,
+				"m",
+				"low",
+				"dirac",
+				false,
+				false,
+				undefined,
+				true,
+				deps(verdict),
+			);
+
+		await assert.rejects(resume("BLOCKED"), /BLOCKED/u);
+		assert.equal(manifest.status, "review-failed");
+		assert.equal(manifest.reviewVerdict, "BLOCKED");
+		assert.equal(reviews, 1);
+
+		await assert.rejects(resume("APPROVED"), /BLOCKED this branch tip/u);
+		assert.equal(reviews, 1, "a deliberate rejection of the same tree is not re-asked");
+
+		tip = "cafe00001234";
+		await resume("APPROVED");
+		assert.equal(reviews, 2, "corrections moved the tip, so the review runs again");
+		assert.equal(manifest.reviewVerdict, "APPROVED");
+		assert.equal(manifest.status, "ready-for-human-merge");
+
+		rmSync(join(integrationsDir, name), { force: true, recursive: true });
+	});
+
+	test("a review that leaves no valid verdict fails instead of reading anything else", async () => {
+		const name = `orchestrate-noverdict-${Date.now()}`;
+		const worktree = join(integrationsDir, name, "worktree");
+		mkdirSync(worktree, { recursive: true });
+		const manifest = makeManifest(name);
+		gitStub({
+			file: (args) =>
+				args[0] === "rev-parse" && args[1] === "--git-dir"
+					? ".git"
+					: args[0] === "rev-parse"
+						? "deadbeef1234"
+						: "",
+		});
+
+		await assert.rejects(
+			continueIntegration(manifest, "m", "low", "dirac", false, false, undefined, true, {
+				prepareWorktree: () => undefined,
+				runConflictResolver: async () => emptyRun(),
+				runIntegrationReview: verdictRun("Looks good to me"),
+			}),
+			/not exactly APPROVED or BLOCKED/u,
+		);
+		assert.equal(manifest.reviewVerdict, undefined);
+		assert.equal(manifest.status, "review-failed");
 
 		rmSync(join(integrationsDir, name), { force: true, recursive: true });
 	});

@@ -29,7 +29,6 @@ import {
 	integrationsDir,
 	makeState,
 	registerTestHooks,
-	stubExecSync,
 	uniqueIssue,
 } from "./test-helpers.js";
 
@@ -190,18 +189,19 @@ describe("integration manifest I/O", () => {
 		);
 
 		writeState(makeState(issue, { review: "done" }));
-		stubExecSync(
-			JSON.stringify({
-				comments: [{ body: "Sandcastle-Review: BLOCKED" }],
-			}),
+		assert.throws(
+			() => resolveIssueIntegrationSource(issue, false),
+			/review verdict is missing; expected APPROVED/,
+			"a review without a recorded verdict must rerun",
 		);
-		assert.throws(() => resolveIssueIntegrationSource(issue, false), /expected APPROVED/);
 
-		stubExecSync(
-			JSON.stringify({
-				comments: [{ body: "Sandcastle-Review: APPROVED" }],
-			}),
+		writeState(makeState(issue, { review: "done", reviewExtra: { verdict: "BLOCKED" } }));
+		assert.throws(
+			() => resolveIssueIntegrationSource(issue, false),
+			/review verdict is BLOCKED; expected APPROVED/,
 		);
+
+		writeState(makeState(issue, { review: "done", reviewExtra: { verdict: "APPROVED" } }));
 		gitStub({
 			file: (args) => {
 				if (args[0] === "rev-parse") {
@@ -210,7 +210,9 @@ describe("integration manifest I/O", () => {
 
 				return "";
 			},
-			sync: () => JSON.stringify({ comments: [{ body: "Sandcastle-Review: APPROVED" }] }),
+			sync: () => {
+				throw new Error("the verdict must not be read from comments");
+			},
 		});
 		const source = resolveIssueIntegrationSource(issue, false);
 		assert.equal(source.issue, issue);
@@ -647,7 +649,7 @@ describe("integration composition", () => {
 		io.run = (async () => {
 			const marker = markerPath(`${name}.review`);
 			mkdirSync(dirname(marker), { recursive: true });
-			writeFileSync(marker, "", "utf-8");
+			writeFileSync(marker, "APPROVED\n", "utf-8");
 			return { commits: [], stdout: "reviewed" };
 		}) as unknown as typeof io.run;
 
@@ -706,7 +708,7 @@ describe("integration composition", () => {
 		io.run = (async () => {
 			const marker = markerPath(`${name}.review`);
 			mkdirSync(dirname(marker), { recursive: true });
-			writeFileSync(marker, "", "utf-8");
+			writeFileSync(marker, "APPROVED\n", "utf-8");
 			return { commits: [], stdout: "reviewed" };
 		}) as unknown as typeof io.run;
 

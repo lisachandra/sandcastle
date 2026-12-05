@@ -62,16 +62,20 @@ A check you cannot finish inside your budget is neither one. Run the largest hon
 
 Suites a repo documents as slow (its `AGENTS.md` carries the number) start detached and are polled: `<command> > .tmp/<name>.log 2>&1 &`, then read the log. A kill at your harness's default timeout is a missing run, not a failing one.
 
+## Recording the verdict
+
+The verdict lives in the completion marker, and only there: write exactly `APPROVED` or `BLOCKED` to it as the Completion section shows, after every correction is committed. The runner reads that file and nothing else — a comment, a status line, or prose never sets or changes the verdict. A marker holding anything else is not a verdict and the review is asked again.
+
 ## GitHub issue comment
 
-Leave a concise review summary as a comment on the issue with:
+Leave a concise review report as a comment on the issue for the humans following it, with:
 
-- a machine-readable status line, exactly `Sandcastle-Review: APPROVED` or `Sandcastle-Review: BLOCKED`, on its own line as plain text (no backticks),
+- the verdict you recorded and why,
 - risks,
 - missing validation, each entry naming the command, its wall time, and what stayed unverified,
 - the follow-up issue numbers you registered.
 
-`APPROVED` or `BLOCKED` is only the status line; prose never substitutes for it. The issue stays open — the integration pull request's `Closes` line is what closes it.
+The comment is a best-effort report: if posting it fails, say so in your final output and still record the verdict. The issue stays open — the integration pull request's `Closes` line is what closes it.
 
 ## Follow-up issue registration
 

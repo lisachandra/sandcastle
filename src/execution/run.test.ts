@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { afterEach, describe, test, vi } from "vitest";
 
 import { type SandboxRunOptions, StructuredOutputError } from "@ai-hero/sandcastle";
@@ -24,6 +24,8 @@ import { runGroupedBatch } from "./run.js";
 
 const doubles = vi.hoisted(() => ({
 	order: [] as Array<string>,
+	/** What the group reviewer writes to its marker. */
+	verdict: "APPROVED" as "APPROVED" | "BLOCKED",
 	run: vi.fn<(attempt: SandboxRunOptions) => Promise<ReturnType<typeof emptyRun>>>(),
 	setup: vi.fn<() => undefined>(),
 	remove: vi.fn<() => void>(),
@@ -61,7 +63,9 @@ vi.mock(import("../queue/live.js"), () => ({
 vi.mock(import("../phase.js"), () => ({
 	runPhase: async (_label: string, build: () => PhaseAttempt) => {
 		const attempt = build();
-		return attempt.run({
+		// The real phase clears the marker first; a stale verdict must never survive into a new review.
+		rmSync(attempt.marker, { force: true });
+		const result = await attempt.run({
 			agent: createAgent(
 				attempt.selection.agentBackend,
 				attempt.selection.model,
@@ -72,6 +76,11 @@ vi.mock(import("../phase.js"), () => ({
 			promptArgs: attempt.promptArgs,
 			promptFile: attempt.promptFile,
 		});
+		if (attempt.completionContext?.verdict === true) {
+			mkdirSync(dirname(attempt.marker), { recursive: true });
+			writeFileSync(attempt.marker, `${doubles.verdict}\n`);
+		}
+		return result;
 	},
 }));
 vi.mock(import("../worktree.js"), async (importOriginal) => {
@@ -116,7 +125,6 @@ function stage() {
 	const calls: Array<string> = [];
 	const rejectedAncestry = new Set<string>();
 	let pushFails = false;
-	let blocked = false;
 	let dirty = false;
 	let currentHead = head;
 	let crash = false;
@@ -143,12 +151,9 @@ function stage() {
 			}
 		}
 	}
+	doubles.verdict = "APPROVED";
+	// The verdict lives in the review marker; any issue-comment read is a regression.
 	io.execSync = ((command: string) => {
-		if (command.startsWith("gh issue view")) {
-			return JSON.stringify({
-				comments: [{ body: `${config.reviewMarker}: ${blocked ? "BLOCKED" : "APPROVED"}` }],
-			});
-		}
 		throw new Error(`unexpected execSync ${command}`);
 	}) as typeof io.execSync;
 	io.execFileSync = ((command: string, args: Array<string>, options?: { input?: string }) => {
@@ -315,7 +320,10 @@ function stage() {
 			pushFails = false;
 		},
 		block: () => {
-			blocked = true;
+			doubles.verdict = "BLOCKED";
+		},
+		approve: () => {
+			doubles.verdict = "APPROVED";
 		},
 		makeDirty: () => {
 			dirty = true;
@@ -434,7 +442,7 @@ describe("grouped batch lifecycle", () => {
 			phases: {
 				design: { status: "done", timestamp: "now" },
 				implement: { status: "done", timestamp: "now", extra: { commits: [head] } },
-				review: { status: "done", timestamp: "now" },
+				review: { status: "done", timestamp: "now", extra: { verdict: "APPROVED" } },
 			},
 		});
 		s.refs.set(issueBranch(s.first), head);
@@ -467,7 +475,11 @@ describe("grouped batch lifecycle", () => {
 					phases: {
 						design: { status: "done", timestamp: "now" },
 						implement: { status: "done", timestamp: "now", extra: { commits: [head] } },
-						review: { status: "done", timestamp: "now" },
+						review: {
+							status: "done",
+							timestamp: "now",
+							extra: { verdict: "APPROVED" },
+						},
 					},
 				});
 				s.refs.set(issueBranch(issue), issue === s.first ? head : original);
@@ -630,9 +642,33 @@ describe("grouped batch lifecycle", () => {
 		const s = stage();
 		s.block();
 		s.options = { ...s.options, pushAndDelete: true };
-		await assert.rejects(runGroupedBatch("group-test", doubles.order, s.options), /APPROVED/);
+		await assert.rejects(runGroupedBatch("group-test", doubles.order, s.options), /BLOCKED/);
 		assert.equal(s.refs.size, 0);
 		assert.equal(doubles.remove.mock.calls.length, 0);
+		assert.equal(s.group().reviewVerdict, "BLOCKED");
+		assert.notEqual(s.group().status, "reviewed");
+	});
+
+	test("a blocked review is not retried until corrections move the group head", async () => {
+		const s = stage();
+		s.block();
+		await assert.rejects(runGroupedBatch("group-test", doubles.order, s.options), /BLOCKED/);
+		const reviews = () =>
+			doubles.run.mock.calls.filter(([attempt]) => attempt.name?.startsWith("review")).length;
+		assert.equal(reviews(), 1);
+
+		// Resuming the same tree reproduces the decision without spending another review.
+		await assert.rejects(runGroupedBatch("group-test", doubles.order, s.options), /BLOCKED/);
+		assert.equal(reviews(), 1);
+		assert.equal(s.refs.size, 0);
+
+		// A committed correction is a new tree: it earns a new review, which can now approve.
+		s.commitCorrection();
+		s.approve();
+		await runGroupedBatch("group-test", doubles.order, s.options);
+		assert.equal(reviews(), 2);
+		assert.equal(s.group().reviewVerdict, "APPROVED");
+		assert.equal(readState(s.first)?.phases.review.extra?.verdict, "APPROVED");
 	});
 
 	test("conflicting member branch is never overwritten during publication", async () => {

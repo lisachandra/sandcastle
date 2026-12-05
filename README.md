@@ -13,8 +13,9 @@ An issue gets three separate agent conversations:
 
 1. **Design** researches the issue and writes a TDD plan to `.sandcastle/plans/<n>.md`.
 2. **Implement** works from that plan on a persistent branch and worktree.
-3. **Review** reads the diff cold, fixes what it finds, and posts
-   `Sandcastle-Review: APPROVED` or `BLOCKED` on the issue.
+3. **Review** reads the diff cold, fixes what it finds, and writes its verdict, exactly
+   `APPROVED` or `BLOCKED`, into its completion marker. The runner records that verdict with the
+   reviewed commit; the issue comment it posts is a report for humans and is never parsed.
 
 Separate conversations are deliberate: the implementer reads the plan as a file rather than inheriting
 the reasoning, and the reviewer sees the diff rather than the intent. Each phase ends by writing a

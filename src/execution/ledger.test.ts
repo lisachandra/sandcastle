@@ -137,7 +137,7 @@ describe("durable group checkpoints", () => {
 		const group = stage();
 		const parameters = {
 			isComplete: () => true,
-			reviewMarker: () => "APPROVED" as const,
+			isApproved: () => true,
 			live: { issues: new Map(), readyIssues: [], truncated: false },
 			manifest: emptyQueueManifest(),
 			selections: {

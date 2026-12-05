@@ -35,19 +35,15 @@ interface GhIssue {
 }
 
 /**
- * Stubs the three `gh` surfaces the dispatcher uses: the issue list (drives live state and drift),
- * the batched GraphQL blocked-by query, and the per-issue comment read behind the review marker.
- * Every issue is READY and unblocked unless a test says so.
+ * Stubs the `gh` surfaces the dispatcher uses: the issue list (drives live state and drift) and the
+ * batched GraphQL blocked-by query. Approval is read from recorded phase state, never from
+ * comments. Every issue is READY and unblocked unless a test says so.
  */
 function stubGh(issues: ReadonlyArray<GhIssue>): void {
 	io.execSync = ((command: string) => {
 		const text = String(command);
 		if (text.startsWith("gh issue list")) {
 			return JSON.stringify(issues);
-		}
-
-		if (text.startsWith("gh issue view")) {
-			return JSON.stringify({ comments: [{ body: `${config.reviewMarker}: APPROVED` }] });
 		}
 
 		if (text.startsWith("gh repo view")) {
@@ -105,6 +101,7 @@ function approve(issue: string): void {
 			design: "done",
 			implement: "done",
 			review: "done",
+			reviewExtra: { verdict: "APPROVED" },
 		}),
 	);
 }

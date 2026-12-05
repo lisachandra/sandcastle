@@ -8,7 +8,7 @@ import { markerPath } from "./markers.js";
 import { clearSession, saveSession } from "./providers/session-store.js";
 import { config, io, worktreePathForBranch } from "./runtime.js";
 import { resumableSession } from "./session-resume.js";
-import { readState, writeState } from "./state.js";
+import { isIssueBlocked, readState, writeState } from "./state.js";
 import {
 	cleanupIssueArtifacts,
 	gitStub,
@@ -84,6 +84,70 @@ describe("orchestration with heavy stubs", () => {
 		assert.equal(state?.phases.design.status, "done");
 		assert.equal(state?.phases.implement.status, "done");
 		assert.equal(state?.phases.review.status, "done");
+		assert.deepEqual(
+			state?.phases.review.extra,
+			{ head: "abc1234567890", verdict: "APPROVED" },
+			"the verdict is recorded with the commit it was given at",
+		);
+
+		cleanupIssueArtifacts(issue);
+		rmSync(worktree, { force: true, recursive: true });
+	});
+
+	test("runSingleIssue voids the previous verdict before a review re-runs", async () => {
+		const issue = uniqueIssue();
+		const worktree = join(tmpRoot, `run-void-${issue}`);
+		mkdirSync(join(worktree, ".sandcastle", "plans"), { recursive: true });
+		writeFileSync(join(worktree, ".sandcastle", "plans", `${issue}.md`), "# Plan", "utf-8");
+		writePlan(issue, "# Plan\n");
+		// A legacy review: done, but with no verdict, so the resume has to review again.
+		writeState(
+			makeState(issue, {
+				commits: ["c1"],
+				design: "done",
+				implement: "done",
+				review: "done",
+			}),
+		);
+
+		gitStub({
+			file: (args) =>
+				args[0] === "rev-list"
+					? "1"
+					: args[0] === "worktree" && args[1] === "list"
+						? `worktree ${worktree}\nbranch refs/heads/sandcastle/issue-${issue}\n`
+						: args[0] === "rev-parse"
+							? "abc1234567890"
+							: "",
+			sync: (command) =>
+				command.includes("gh issue view")
+					? JSON.stringify({ labels: [], title: "title" })
+					: "",
+		});
+
+		let seenDuringReview: string | undefined;
+		io.run = (async () => {
+			seenDuringReview = readState(issue)?.phases.review.status;
+			const marker = markerPath(`${issue}.review`);
+			mkdirSync(dirname(marker), { recursive: true });
+			writeFileSync(marker, "BLOCKED\n", "utf-8");
+			return { commits: [], stdout: "ok" };
+		}) as unknown as typeof io.run;
+
+		await runSingleIssue(issue, "model", "low", {
+			agentBackend: "dirac",
+			baseRef: "main",
+			resume: true,
+			worktree,
+		});
+
+		assert.equal(
+			seenDuringReview,
+			"failed",
+			"the stale review authorizes nothing while it re-runs",
+		);
+		assert.equal(readState(issue)?.phases.review.extra?.verdict, "BLOCKED");
+		assert.equal(isIssueBlocked(issue), true);
 
 		cleanupIssueArtifacts(issue);
 		rmSync(worktree, { force: true, recursive: true });
@@ -149,6 +213,7 @@ describe("orchestration with heavy stubs", () => {
 				design: "done",
 				implement: "done",
 				review: "done",
+				reviewExtra: { verdict: "APPROVED" },
 			}),
 		);
 
@@ -209,6 +274,7 @@ describe("orchestration with heavy stubs", () => {
 					design: "done",
 					implement: "done",
 					review: "done",
+					reviewExtra: { verdict: "APPROVED" },
 				}),
 			);
 			gitStub({
@@ -319,7 +385,7 @@ describe("orchestration with heavy stubs", () => {
 			const phase = runCalls === 2 ? "implement" : "review";
 			const phaseMarker = markerPath(`${issue}.${phase}`);
 			mkdirSync(dirname(phaseMarker), { recursive: true });
-			writeFileSync(phaseMarker, "", "utf-8");
+			writeFileSync(phaseMarker, phase === "review" ? "APPROVED\n" : "", "utf-8");
 			return { commits: [{ sha: "c1" }], stdout: "implemented" };
 		}) as unknown as typeof io.run;
 
@@ -415,7 +481,7 @@ describe("orchestration with heavy stubs", () => {
 			const phase = runCalls === 2 ? "implement" : "review";
 			const phaseMarker = markerPath(`${issue}.${phase}`);
 			mkdirSync(dirname(phaseMarker), { recursive: true });
-			writeFileSync(phaseMarker, "", "utf-8");
+			writeFileSync(phaseMarker, phase === "review" ? "APPROVED\n" : "", "utf-8");
 			return { commits: [{ sha: "c1" }], stdout: "ok" };
 		}) as unknown as typeof io.run;
 
@@ -515,7 +581,7 @@ describe("orchestration with heavy stubs", () => {
 			const phase = runCalls === 2 ? "implement" : "review";
 			const phaseMarker = markerPath(`${issue}.${phase}`);
 			mkdirSync(dirname(phaseMarker), { recursive: true });
-			writeFileSync(phaseMarker, "", "utf-8");
+			writeFileSync(phaseMarker, phase === "review" ? "APPROVED\n" : "", "utf-8");
 			return { commits: [{ sha: "c1" }], stdout: "ok" };
 		}) as unknown as typeof io.run;
 
@@ -779,7 +845,11 @@ describe("orchestration with heavy stubs", () => {
 				line: JSON.stringify({ type: "task_started", taskId: "session-shared" }),
 			});
 			mkdirSync(dirname(marker), { recursive: true });
-			writeFileSync(marker, "", "utf-8");
+			writeFileSync(
+				marker,
+				marker.endsWith(".review.completed") ? "APPROVED\n" : "",
+				"utf-8",
+			);
 			return { commits: [], stdout: "ok" };
 		}) as unknown as typeof io.run;
 
@@ -875,7 +945,11 @@ describe("orchestration with heavy stubs", () => {
 				}),
 			});
 			mkdirSync(dirname(marker), { recursive: true });
-			writeFileSync(marker, "", "utf-8");
+			writeFileSync(
+				marker,
+				marker.endsWith(".review.completed") ? "APPROVED\n" : "",
+				"utf-8",
+			);
 			return { commits: [], stdout: "ok" };
 		}) as unknown as typeof io.run;
 
@@ -957,7 +1031,11 @@ describe("orchestration with heavy stubs", () => {
 			}
 
 			mkdirSync(dirname(marker), { recursive: true });
-			writeFileSync(marker, "", "utf-8");
+			writeFileSync(
+				marker,
+				marker.endsWith(".review.completed") ? "APPROVED\n" : "",
+				"utf-8",
+			);
 			return { commits: [], stdout: "ok" };
 		}) as unknown as typeof io.run;
 

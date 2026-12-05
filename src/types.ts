@@ -58,6 +58,8 @@ export interface ResolvedAgentStep {
 /** Agent/model/effort per agent-driven step. Missing steps inherit the workflow default. */
 export type AgentStepsConfig = Partial<Record<AgentPhaseName, AgentStepConfig>>;
 export type PhaseStatus = "done" | "failed" | "skipped";
+/** What a review's completion marker holds: the reviewer's authoritative decision. */
+export type ReviewVerdict = "APPROVED" | "BLOCKED";
 export type PhaseDecision = "skip" | "start" | "force";
 
 export type IntegrationKind = "issues" | "integrations";
@@ -119,6 +121,8 @@ export interface IntegrationManifest {
 	 * Absent on manifests written before this field existed, which simply review again.
 	 */
 	reviewHead?: string;
+	/** Verdict the integration review gave at {@link reviewHead}; absent before one completes. */
+	reviewVerdict?: ReviewVerdict;
 	sources: Array<IntegrationSource>;
 	status: IntegrationStatus;
 	updatedAt: string;
@@ -127,8 +131,8 @@ export interface IntegrationManifest {
 
 export interface PhaseRecord {
 	/**
-	 * Design: path to plan file. Implement: list of commit SHAs. Review: whether comment was
-	 * posted.
+	 * Design: path to plan file. Implement: list of commit SHAs. Review: the accepted `verdict` and
+	 * the `head` it was given at.
 	 */
 	extra?: Record<string, unknown>;
 	status: PhaseStatus;

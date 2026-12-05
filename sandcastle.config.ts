@@ -37,7 +37,6 @@ const config: SandcastleUserConfig = {
 	issueCommand: "gh issue view {issue}",
 	labels: { readyForAgent: "ready-for-agent" },
 	queue: { commit: true },
-	reviewMarker: "Sandcastle-Review",
 	setupCommands: ["pnpm setup"],
 	skills: {
 		labels: {

@@ -205,11 +205,11 @@ describe("integration manifest seam", () => {
 			/review phase is not complete/,
 		);
 
-		// Review done but latest marker BLOCKED → reject.
+		// Review done but verdict BLOCKED → reject.
 		assert.throws(
 			() =>
 				resolveIssueIntegrationSource("123", false, {
-					getLatestReviewMarker: () => "BLOCKED",
+					isIssueApproved: () => false,
 					readState: () =>
 						({
 							phases: { review: { status: "done" as const } },
@@ -220,7 +220,7 @@ describe("integration manifest seam", () => {
 
 		// Review done + APPROVED → resolve with commit.
 		const source = resolveIssueIntegrationSource("123", false, {
-			getLatestReviewMarker: () => "APPROVED",
+			isIssueApproved: () => true,
 			readState: () =>
 				({
 					phases: { review: { status: "done" as const } },

@@ -202,6 +202,12 @@ A deferred-by-design follow-up is APPROVED, not BLOCKED: the reviewed branch is 
 A review that lists follow-ups in a comment but leaves the queue untouched is incomplete: the
 queue is the runnable artifact, the comment is only the report.
 
+The verdict itself is the review's completion marker, holding exactly `APPROVED` or `BLOCKED`. The
+runner records it in phase state with the reviewed commit and never reads issue comments for it; a
+review recorded before verdicts existed has none and runs again. A `BLOCKED` review is a decision,
+not a failure to retry: it is re-asked once corrections move the branch. Set
+`review.requireReviewedHead: true` to make an individual `APPROVED` lapse when its branch moves too.
+
 ## What `queue run` guarantees
 
 - **One dispatcher per repository.** A run lock keeps two runs on one checkout apart, so no `R<n>`

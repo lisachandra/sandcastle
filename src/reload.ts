@@ -457,7 +457,7 @@ export class ConfigReloader {
 			JSON.stringify(before.prompts) !== JSON.stringify(next.prompts) ||
 			JSON.stringify(before.integration) !== JSON.stringify(next.integration) ||
 			before.baseBranch !== next.baseBranch ||
-			before.reviewMarker !== next.reviewMarker
+			JSON.stringify(before.review) !== JSON.stringify(next.review)
 		);
 	}
 }

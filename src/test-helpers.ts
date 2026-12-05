@@ -18,7 +18,7 @@ import { cancellation } from "./cancel.js";
 import { loadConfig, type ResolvedSandcastleConfig } from "./config.js";
 import { issueBranch } from "./git.js";
 import { applyConfig, config, io } from "./runtime.js";
-import type { PhaseState, PhaseStatus } from "./types.js";
+import type { PhaseState, PhaseStatus, ReviewVerdict } from "./types.js";
 
 export const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const tmpRoot = join(repositoryRoot, ".tmp", "sandcastle-tests");
@@ -237,11 +237,23 @@ export function emptyRun(): SandboxRunResult {
 	return { commits: [], iterations: [], stdout: "" };
 }
 
-export function stubRun(result: Record<string, unknown>, markers: Array<string> = []): void {
+/**
+ * - Stubs the sandbox run so it completes every phase marker it is given.
+ * - @param verdict - What a review marker holds; the review phase rejects an empty one.
+ */
+export function stubRun(
+	result: Record<string, unknown>,
+	markers: Array<string> = [],
+	verdict: ReviewVerdict = "APPROVED",
+): void {
 	io.run = (async () => {
 		for (const marker of markers) {
 			mkdirSync(dirname(marker), { recursive: true });
-			writeFileSync(marker, "", "utf-8");
+			writeFileSync(
+				marker,
+				marker.endsWith(".review.completed") ? `${verdict}\n` : "",
+				"utf-8",
+			);
 		}
 
 		return result;

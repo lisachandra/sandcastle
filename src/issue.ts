@@ -27,8 +27,9 @@ import {
 	resolveCommit,
 } from "./git.js";
 import { issueMetadata } from "./issue-metadata.js";
-import { markerPath } from "./markers.js";
+import { InvalidReviewVerdictError, markerPath, readReviewVerdict } from "./markers.js";
 import { runPhase } from "./phase.js";
+import type { CompletionContext } from "./prompts/completion.js";
 import { queueRulesForPrompt } from "./prompts/queue.js";
 import { setupNoteFor } from "./prompts/setup-note.js";
 import { skillsForPrompt } from "./prompts/skills.js";
@@ -153,6 +154,10 @@ interface IssuePhaseContext {
 interface IssuePhaseDef {
 	/** Runs after the phase when it ran, and on the skip path where today's driver did. */
 	after?(context: IssuePhaseContext): void;
+	/** Runs once before the phase's first attempt, only when the phase is about to run. */
+	before?(context: IssuePhaseContext): void;
+	/** What the phase's marker must satisfy beyond existing, e.g. review's verdict. */
+	completionContext?: CompletionContext;
 	/** Extra prompt args beyond the shared ones — the review phase's queue rules. */
 	extraPromptArgs?(context: IssuePhaseContext): Record<string, string>;
 	label: string;
@@ -243,10 +248,31 @@ const issuePhaseDefs: ReadonlyArray<IssuePhaseDef> = [
 		name: "review",
 		position: 3,
 		promptFile: () => config.prompts.review,
+		before: (context) => {
+			/*
+			 * A replacement review voids the verdict it replaces before it starts, so an earlier
+			 * APPROVED can never authorize the branch while the new review is still deciding.
+			 */
+			if (context.state.phases.review.status === "done") {
+				updatePhase(context.state, "review", "failed", {
+					error: "review restarted; previous verdict voided",
+				});
+			}
+		},
+		completionContext: { verdict: true },
 		record: (context) => {
+			const marker = markerPath(`${context.issueNumber}.review`);
+			const verdict = readReviewVerdict(marker);
+			if (verdict === undefined) {
+				throw new InvalidReviewVerdictError(`reviewer #${context.issueNumber}`);
+			}
+
 			recordPhaseConfig(context.state, context.reloader);
-			updatePhase(context.state, "review", "done", { commentPosted: true });
-			console.log("  ✓ Review phase complete.");
+			updatePhase(context.state, "review", "done", {
+				head: resolveCommit("HEAD", context.sandbox.worktreePath),
+				verdict,
+			});
+			console.log(`  ✓ Review phase complete: ${verdict}.`);
 		},
 		role: "reviewer",
 		shouldRun: (context, decision) => {
@@ -290,9 +316,13 @@ async function runIssuePhase(
 ): Promise<SandboxRunResult> {
 	console.log(`
 ── Phase ${String(def.position)}: ${def.label} (issue #${context.issueNumber}) ──`);
+	def.before?.(context);
 	const result = await runPhase(def.name, () => {
 		const selection = context.reloader.step(def.name);
 		return {
+			...(def.completionContext === undefined
+				? {}
+				: { completionContext: def.completionContext }),
 			logPath: context.logPath,
 			marker: markerPath(`${context.issueNumber}.${def.name}`),
 			name: `${def.role} #${context.issueNumber}`,

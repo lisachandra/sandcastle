@@ -1,15 +1,13 @@
 /*
- * Persisted per-issue phase state and review markers.
+ * Persisted per-issue phase state and recorded review verdicts.
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve as pathResolve } from "node:path";
 
-import { isIssueNumber, issueView } from "./agent.js";
-import { escapeRegExp } from "./config.js";
 import { branchTip, countBranchCommits } from "./git.js";
-import { config, io, repoRoot, stateDir } from "./runtime.js";
-import type { PhaseName, PhaseState, PhaseStatus } from "./types.js";
+import { config, stateDir } from "./runtime.js";
+import type { PhaseName, PhaseState, PhaseStatus, ReviewVerdict } from "./types.js";
 
 const statePath = (issue: string): string => pathResolve(stateDir, `${issue}.json`);
 
@@ -130,38 +128,44 @@ export function isIssueComplete(issueNumber: string): boolean {
 	return recordedCommits(state).length > 0 || branchHasCommits(state);
 }
 
-export type ReviewMarker = "BLOCKED" | "APPROVED";
-
-export function getLatestReviewMarker(issueNumber: string): undefined | ReviewMarker {
-	/*
-	 * Same boundary as `issueMetadata`: the configured command template is operator config, the issue
-	 * number is caller data, and only a digit string may be substituted into it.
-	 */
-	if (!isIssueNumber(issueNumber)) {
+/**
+ * - The verdict a completed review recorded.
+ * - @param state - Persisted phase state, or `undefined` when there is none.
+ * - @returns `APPROVED` or `BLOCKED`, or `undefined` for no review or a legacy one without a verdict.
+ */
+export function recordedReviewVerdict(state: undefined | PhaseState): ReviewVerdict | undefined {
+	const review = state?.phases.review;
+	if (review?.status !== "done") {
 		return undefined;
 	}
 
-	const output = io
-		.execSync(`${issueView(issueNumber)} --json comments`, {
-			cwd: repoRoot,
-			encoding: "utf-8",
-		})
-		.toString();
-	const data = JSON.parse(output) as { comments?: Array<{ body?: string }> };
-	const markers: Array<ReviewMarker> = (data.comments ?? []).flatMap((comment) => {
-		const markerPattern = new RegExp(
-			String.raw`^[^\S\r\n]*(${"`"}|\*\*|__|)${escapeRegExp(config.reviewMarker)}\s*:\s*(APPROVED|BLOCKED)\1[^\S\r\n]*$`,
-			"gim",
-		);
-		const matches = [...(comment.body ?? "").matchAll(markerPattern)];
-		return matches.flatMap((match) => {
-			const marker = match[2]?.toUpperCase();
-			return marker === "APPROVED" || marker === "BLOCKED" ? [marker] : [];
-		});
-	});
-	return markers.at(-1);
+	const verdict = review.extra?.verdict;
+	return verdict === "APPROVED" || verdict === "BLOCKED" ? verdict : undefined;
 }
 
+/**
+ * - Whether the issue's review authorizes its branch to chain, land, or integrate.
+ * - @param issueNumber - Issue number.
+ * - @returns True for a recorded `APPROVED` verdict that is still in force.
+ * - @remarks Read from runner state, never from issue comments. A legacy review without a recorded
+ *   verdict is not approved: it has to be run again. With `review.requireReviewedHead`, an approval
+ *   also lapses once the branch moves past the commit it was given at.
+ */
+export function isIssueApproved(issueNumber: string): boolean {
+	const state = readState(issueNumber);
+	if (state === undefined || recordedReviewVerdict(state) !== "APPROVED") {
+		return false;
+	}
+
+	if (!config.review.requireReviewedHead) {
+		return true;
+	}
+
+	const head = state.phases.review.extra?.head;
+	return typeof head === "string" && branchTip(state.branch)?.commit === head;
+}
+
+/** Whether the issue's latest review recorded `BLOCKED`. */
 export function isIssueBlocked(issueNumber: string): boolean {
-	return getLatestReviewMarker(issueNumber) === "BLOCKED";
+	return recordedReviewVerdict(readState(issueNumber)) === "BLOCKED";
 }

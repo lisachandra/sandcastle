@@ -23,7 +23,7 @@ import type { CliOptions } from "../cli.js";
 import type { AgentProfile } from "../config.js";
 import { config, io } from "../runtime.js";
 import { runSequentialIssues } from "../sequential.js";
-import { getLatestReviewMarker, isIssueComplete } from "../state.js";
+import { isIssueApproved, isIssueComplete } from "../state.js";
 import { applyBootstrap, proposeBootstrap } from "./bootstrap.js";
 import { inspectChainSequences } from "./chain.js";
 import { sequenceGateNames, unmetIntegrationGates } from "./gates.js";
@@ -180,7 +180,7 @@ export function runQueueBootstrap(options: CliOptions): void {
 
 /** Whether an issue landed: every phase complete and the review approved. */
 function isLanded(issue: string): boolean {
-	return isIssueComplete(issue) && getLatestReviewMarker(issue) === "APPROVED";
+	return isIssueComplete(issue) && isIssueApproved(issue);
 }
 
 /** What one batch's hand-off attempt produced. */

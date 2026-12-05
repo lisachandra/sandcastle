@@ -17,7 +17,7 @@ import {
 	resolveCommit,
 } from "../git.js";
 import { formatRunStarted } from "../logging.js";
-import { markerPath } from "../markers.js";
+import { InvalidReviewVerdictError, markerPath, readReviewVerdict } from "../markers.js";
 import { runPhase } from "../phase.js";
 import { queueRulesForPrompt } from "../prompts/queue.js";
 import { skillsForPrompt } from "../prompts/skills.js";
@@ -27,7 +27,7 @@ import { ConfigReloader, launchSelection, watchStep } from "../reload.js";
 import { config, io, logsDir, repoRoot, stateRoot, worktreePathForBranch } from "../runtime.js";
 import { processSequentialIssue } from "../sequential.js";
 import { assertCommitSigned, readCommitSigningPolicy, signingArgs } from "../signing.js";
-import { getLatestReviewMarker, isIssueComplete, readState, writeState } from "../state.js";
+import { isIssueApproved, isIssueComplete, readState, writeState } from "../state.js";
 import { backendSupportsResume } from "../types.js";
 import {
 	createIssueSandbox,
@@ -305,17 +305,32 @@ async function executeGroup(
 			if (cancellation.requested()) {
 				throw new Error("Grouped execution cancelled; worktree preserved");
 			}
+			if (phase === "review" && group.phases.review && reviewNeedsRerun(group, worktree)) {
+				note(
+					group,
+					"Review verdict is missing or the blocked tree changed; reviewing again.",
+				);
+				group.phases.review = false;
+				delete group.reviewHead;
+				group.status = "running";
+			}
 			if (group.phases[phase]) {
 				if (phase === "implement") {
 					assertGroupCheckpoints(group, "implement");
 				}
 				continue;
 			}
+			if (phase === "review") {
+				// A replacement review voids the verdict it replaces before it starts.
+				delete group.reviewVerdict;
+				writeGroup(group);
+			}
 			const memberNames = members.map((number) => `#${number}`).join(", ");
 			note(group, `Starting ${phase}: ${memberNames}`);
 			await runPhase(
 				`group ${group.id} ${phase}`,
 				() => ({
+					...(phase === "review" ? { completionContext: { verdict: true } } : {}),
 					logPath: groupLog(group),
 					digest: false,
 					marker: markerPath(`${group.id}.${phase}`),
@@ -341,24 +356,44 @@ async function executeGroup(
 				}),
 				2,
 			);
-			if (await reconcileChanges(group, worktree, phase, reloader)) {
+			const verdict =
+				phase === "review"
+					? readReviewVerdict(markerPath(`${group.id}.review`))
+					: undefined;
+			if (phase === "review" && verdict === undefined) {
+				throw new InvalidReviewVerdictError(`review group ${group.id}`);
+			}
+			/*
+			 * A blocked review owes no member checkpoints, so its reconciliation must not demand them:
+			 * the distinct context keeps the final-HEAD checkpoint assertion for approvals only.
+			 */
+			const context = verdict === "BLOCKED" ? "review-blocked" : phase;
+			if (await reconcileChanges(group, worktree, context, reloader)) {
 				delete group.retainedChanges;
-				await reconcileChanges(group, worktree, phase, reloader);
+				await reconcileChanges(group, worktree, context, reloader);
 			}
 			// Checkpoints are written by a separate CLI process during the phase.
 			const fresh = readGroup(group.id)!;
 			group.checkpoints = fresh.checkpoints;
-			if (phase !== "design") {
-				assertGroupCheckpoints(group, phase);
+			if (phase === "implement" || verdict === "APPROVED") {
+				assertGroupCheckpoints(group, phase as "implement" | "review");
 			}
 			group.selections = { ...group.selections, [phase]: reloader.step(phase) };
 			group.phases[phase] = true;
 			if (phase === "review") {
-				assertApproved(members);
+				group.reviewVerdict = verdict;
 				group.reviewHead = resolveCommit("HEAD", worktree);
-				group.status = "reviewed";
+				if (verdict === "APPROVED") {
+					group.status = "reviewed";
+				}
 			}
 			writeGroup(group);
+			if (verdict === "BLOCKED") {
+				throw new Error(
+					`Execution group ${group.id} review is BLOCKED; members are not published. ` +
+						"Commit corrections in the group worktree and resume to review again.",
+				);
+			}
 		}
 	} finally {
 		await sandbox.close();
@@ -501,11 +536,28 @@ async function reconcileChanges(
 	throw new Error("Reconciliation cancelled; worktree preserved");
 }
 
-function assertApproved(members: Array<string>): void {
-	for (const member of members) {
-		if (getLatestReviewMarker(member) !== "APPROVED") {
-			throw new Error(`#${member} lacks an APPROVED review`);
-		}
+/**
+ * Whether a finished group review has to run again before the group can advance.
+ *
+ * A legacy review recorded no verdict, so it never authorized anything and runs again. A BLOCKED
+ * review runs again only once the tree it judged has moved — corrections committed since — so a
+ * deliberate rejection is never retried as if it were a failure.
+ */
+function reviewNeedsRerun(group: GroupLedger, worktree: string): boolean {
+	if (group.reviewVerdict === undefined) {
+		return true;
+	}
+
+	return (
+		group.reviewVerdict === "BLOCKED" && group.reviewHead !== resolveCommit("HEAD", worktree)
+	);
+}
+
+function assertApproved(group: GroupLedger): void {
+	if (group.reviewVerdict !== "APPROVED") {
+		throw new Error(
+			`Execution group ${group.id} lacks an APPROVED review (verdict: ${group.reviewVerdict ?? "missing"})`,
+		);
 	}
 }
 export async function publishGroup(group: GroupLedger, options: CliOptions): Promise<void> {
@@ -516,16 +568,17 @@ export async function publishGroup(group: GroupLedger, options: CliOptions): Pro
 	) {
 		group.phases.review = false;
 		delete group.reviewHead;
+		delete group.reviewVerdict;
 		group.status = "running";
 		writeGroup(group);
 		await executeGroup(group, options, reloaderFor(options));
 	}
+	assertApproved(group);
 	const head = assertGroupCheckpoints(group, "review");
 	if (head !== group.reviewHead) {
 		throw new Error("Group head changed after review");
 	}
 	const members = group.plan!.issues.map((member) => member.issue);
-	assertApproved(members);
 	const retained = existsSync(worktree) ? worktreeChanges(worktree) : undefined;
 	// Preflight every ref before creating any: never rewrite a legacy member's work.
 	for (const member of members) {
@@ -573,7 +626,7 @@ export async function publishGroup(group: GroupLedger, options: CliOptions): Pro
 					status: "done",
 					timestamp: now,
 					extra: {
-						commentPosted: true,
+						verdict: "APPROVED",
 						head,
 						evidence: group.checkpoints[member]!.review!.evidence,
 					},
@@ -633,11 +686,7 @@ export async function runGroupedBatch(
 		}
 		let group = activeGroup(batch);
 		const previous = readState(next);
-		if (
-			group?.candidates[0] !== next &&
-			isIssueComplete(next) &&
-			getLatestReviewMarker(next) === "APPROVED"
-		) {
+		if (group?.candidates[0] !== next && isIssueComplete(next) && isIssueApproved(next)) {
 			const tip = branchTip(issueBranch(next));
 			const baseCommit = resolveCommit(base);
 			if (!tip) {
@@ -751,7 +800,10 @@ export async function runGroupedBatch(
 			if (group.plan!.issues.length > (remaining ?? Number.MAX_SAFE_INTEGER) - dispatched) {
 				throw new Error("Active group exceeds remaining issue budget");
 			}
-			if (group.status !== "reviewed" && group.status !== "published") {
+			if (
+				(group.status !== "reviewed" && group.status !== "published") ||
+				(group.status === "reviewed" && group.reviewVerdict !== "APPROVED")
+			) {
 				await executeGroup(group, options, reloader);
 			}
 			await publishGroup(group, options);

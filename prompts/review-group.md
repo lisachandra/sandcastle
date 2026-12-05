@@ -11,9 +11,11 @@ Repair safe corrections inside the group's blast radius immediately, add regress
 
 {{QUEUE_RULES}}
 
-After ALL code corrections, commits, and required final verification, post an issue comment on EVERY member with the exact standalone line Sandcastle-Review: APPROVED or Sandcastle-Review: BLOCKED, acceptance mapping, risks, checks/results, missing validation, fixed findings, and unresolved issue numbers. Keep issues open for the integration PR. A blocked member prevents group completion.
+The group gets ONE verdict for the combined branch, written to the completion marker as shown below: APPROVED when the final tree is right for every member and safe to publish, BLOCKED when any part of it must not chain. The runner reads only that marker; comments never set or change it. A BLOCKED group publishes no member and is not reviewed again until corrections move its head.
 
-Only after finishing the final tree, checkpoint EACH approved member:
+After ALL code corrections, commits, and required final verification, post a best-effort report comment on EVERY member: the group verdict, acceptance mapping, risks, checks/results, missing validation, fixed findings, and unresolved issue numbers. A failed post does not change the verdict; mention it in your final output. Keep issues open for the integration PR.
+
+Only for an APPROVED group, and only after finishing the final tree, checkpoint EACH member:
 {{CHECKPOINT}} --issue <number> --phase review --evidence "Acceptance mapping; final verification commands/results and limitations; fixed findings and unresolved ticket numbers"
 
 Every review checkpoint must reference the same FINAL head. Never change code after those checkpoints without revalidating and refreshing all review checkpoints. Do not edit {{LEDGER}} directly.

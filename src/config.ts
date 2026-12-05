@@ -173,8 +173,14 @@ export interface SandcastleConfig {
 		 */
 		strictChain: boolean;
 	};
-	/** Machine-readable review marker prefix written as `<marker>: APPROVED|BLOCKED`. */
-	reviewMarker: string;
+	review: {
+		/**
+		 * When true, an issue's APPROVED verdict authorizes only the commit it was given at: a
+		 * branch that moved since needs a fresh review before it chains, lands, or integrates. Off
+		 * by default, so a reviewed branch stays approved until it is reviewed again.
+		 */
+		requireReviewedHead: boolean;
+	};
 	/** Shell commands run once in a fresh worktree before phase agents start. */
 	setupCommands: Array<string>;
 	/**
@@ -316,7 +322,12 @@ export const sandcastleConfigSchema = z
 				strictChain: z.boolean().optional(),
 			})
 			.optional(),
-		reviewMarker: z.string().optional(),
+		review: z
+			.object({
+				requireReviewedHead: z.boolean().optional(),
+			})
+			.strict()
+			.optional(),
 		setupCommands: z.array(z.string()).optional(),
 		setupOutput: z.enum(setupOutputs).optional(),
 		skills: z
@@ -391,7 +402,7 @@ const defaultConfig: SandcastleConfig = {
 		parallel: 1,
 		strictChain: false,
 	},
-	reviewMarker: "Sandcastle-Review",
+	review: { requireReviewedHead: false },
 	setupCommands: [],
 	skills: {
 		defaults: {
@@ -523,7 +534,10 @@ export function loadConfig(repoRoot: string): ResolvedSandcastleConfig {
 			parallel: parsed.queue?.parallel ?? defaultConfig.queue.parallel,
 			strictChain: parsed.queue?.strictChain ?? defaultConfig.queue.strictChain,
 		},
-		reviewMarker: parsed.reviewMarker ?? defaultConfig.reviewMarker,
+		review: {
+			requireReviewedHead:
+				parsed.review?.requireReviewedHead ?? defaultConfig.review.requireReviewedHead,
+		},
 		setupCommands: parsed.setupCommands ?? defaultConfig.setupCommands,
 		/*
 		 * Deliberately not defaulted: `undefined` means "no repository preference", which each

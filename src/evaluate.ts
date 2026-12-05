@@ -7,9 +7,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve as pathResolve } from "node:path";
 
-import { countNewCommits, issueBranch } from "./git.js";
+import { branchTip, countNewCommits, issueBranch } from "./git.js";
 import { config, repoRoot, worktreePathForBranch } from "./runtime.js";
-import { isIssueComplete, isReviewComplete, readState } from "./state.js";
+import { isIssueComplete, isReviewComplete, readState, recordedReviewVerdict } from "./state.js";
 import type { EvaluationResult, PhaseDecision, PhaseName, PhaseState } from "./types.js";
 
 export function evaluatePhases(
@@ -251,6 +251,38 @@ function evaluateImplementRule(input: PhaseEvaluationInput): PhaseEvaluation {
 	};
 }
 
+/**
+ * - Why a completed individual review has to run again, if it does.
+ * - @param state - Phase state whose review is complete.
+ * - @returns The reason, or undefined when the recorded verdict still stands.
+ * - @remarks A legacy review recorded no verdict and cannot be trusted. A BLOCKED verdict is a
+ *   decision, so it is only re-asked once corrections move the branch; an APPROVED one lapses on a
+ *   moved branch only under `review.requireReviewedHead`. Grouped members are decided by their
+ *   group.
+ */
+function reviewRerunReason(state: PhaseState | undefined): string | undefined {
+	if (state === undefined || state.group || state.phases.review.status !== "done") {
+		return undefined;
+	}
+
+	const verdict = recordedReviewVerdict(state);
+	if (verdict === undefined) {
+		return "review recorded no verdict; reviewing again";
+	}
+
+	const head = state.phases.review.extra?.head;
+	const moved = typeof head === "string" && branchTip(state.branch)?.commit !== head;
+	if (verdict === "BLOCKED" && moved) {
+		return "review was BLOCKED and the branch has moved since; reviewing the corrections";
+	}
+
+	if (verdict === "APPROVED" && moved && config.review.requireReviewedHead) {
+		return "branch moved since its approval and review.requireReviewedHead is set";
+	}
+
+	return undefined;
+}
+
 /** Review is done when `isReviewComplete` says so; it needs implement's commits to exist. */
 function evaluateReviewRule(input: PhaseEvaluationInput): PhaseEvaluation {
 	if (input.state?.phases.implement.status !== "done") {
@@ -267,6 +299,11 @@ function evaluateReviewRule(input: PhaseEvaluationInput): PhaseEvaluation {
 
 	// Already reviewed — or skipped because there was nothing to review.
 	if (isReviewComplete(input.state)) {
+		const rerun = reviewRerunReason(input.state);
+		if (rerun !== undefined) {
+			return { decision: "start", reason: rerun };
+		}
+
 		return { decision: "skip", reason: "review already completed" };
 	}
 

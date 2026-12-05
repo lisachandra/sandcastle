@@ -15,7 +15,7 @@ import { z } from "zod";
 import { assertWithin } from "../containment.js";
 import { commitExists, git, gitTry, issueBranch, resolveCommit } from "../git.js";
 import { config, integrationsDir, logsDir, stateRoot } from "../runtime.js";
-import { getLatestReviewMarker, isReviewComplete, readState } from "../state.js";
+import { isIssueApproved, isReviewComplete, readState, recordedReviewVerdict } from "../state.js";
 import type {
 	IntegrationKind,
 	IntegrationManifest,
@@ -112,6 +112,7 @@ const integrationManifestSchema = z
 		 */
 		name: z.string().regex(integrationNamePattern, "must be an integration name"),
 		reviewHead: z.string().optional(),
+		reviewVerdict: z.enum(["APPROVED", "BLOCKED"]).optional(),
 		sources: z.array(integrationSourceSchema),
 		status: z.enum([
 			"created",
@@ -310,14 +311,14 @@ const integrationReviewStatuses: ReadonlySet<IntegrationStatus> = new Set([
 ]);
 
 /**
- * Resolve an approved issue branch as an integration source, gated on review completion and an
- * APPROVED review marker unless `allowUnreviewed` is set.
+ * Resolve an approved issue branch as an integration source, gated on review completion and a
+ * recorded APPROVED verdict unless `allowUnreviewed` is set.
  */
 export function resolveIssueIntegrationSource(
 	issueNumber: string,
 	allowUnreviewed: boolean,
 	deps: {
-		getLatestReviewMarker?: typeof getLatestReviewMarker;
+		isIssueApproved?: typeof isIssueApproved;
 		readState?: typeof readState;
 		resolveCommit?: typeof resolveCommit;
 	} = {},
@@ -331,13 +332,13 @@ export function resolveIssueIntegrationSource(
 		);
 	}
 
-	if (!allowUnreviewed) {
-		const marker = (deps.getLatestReviewMarker ?? getLatestReviewMarker)(issueNumber);
-		if (marker !== "APPROVED") {
-			throw new Error(
-				`Cannot integrate issue #${issueNumber}: latest review marker is ${marker ?? "missing"}; expected APPROVED.`,
-			);
-		}
+	if (!allowUnreviewed && !(deps.isIssueApproved ?? isIssueApproved)(issueNumber)) {
+		const verdict = recordedReviewVerdict(state);
+		throw new Error(
+			`Cannot integrate issue #${issueNumber}: review verdict is ${verdict ?? "missing"}${
+				verdict === "APPROVED" ? " but the branch moved since it was given" : ""
+			}; expected APPROVED.`,
+		);
 	}
 
 	const commit = (deps.resolveCommit ?? resolveCommit)(branch);

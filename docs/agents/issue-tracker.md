@@ -45,7 +45,9 @@ not restate them.
 
 ## Filing a follow-up from a review
 
-A review files into the issue tracker, not into chat:
+Fixing a finding in the review session, with a regression test, is preferred to filing it. Only a
+finding that is genuinely deferred is filed, and a review files into the issue tracker, not into
+chat:
 
 1. Search the manifest and open issues for the same work first; reference an existing member
    instead of filing a duplicate.
