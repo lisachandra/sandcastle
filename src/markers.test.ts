@@ -1,3 +1,4 @@
+import { StructuredOutputError } from "@ai-hero/sandcastle";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -161,6 +162,33 @@ describe("phase budget", () => {
 			},
 		});
 		assert.deepEqual(result.commits, []);
+	});
+
+	test("a marker cannot replace structured output rejected by the provider", async () => {
+		process.env.SANDCASTLE_PHASE_BUDGET_MINUTES = "0";
+		const marker = markerPathFor();
+		const error = new StructuredOutputError("plan failed schema validation", {
+			tag: "plan",
+			rawMatched: "{}",
+			commits: [],
+			branch: "test",
+		});
+		await assert.rejects(
+			runMarkerPhase({
+				agentBackend: "dirac",
+				effort: "high",
+				marker,
+				model: "m",
+				name: "planner test",
+				promptArgs: {},
+				promptFile: "unused.md",
+				run: async () => {
+					writeFileSync(marker, "");
+					throw error;
+				},
+			}),
+			(errorThrown) => errorThrown === error,
+		);
 	});
 
 	test("a failure with no marker still rejects", async () => {

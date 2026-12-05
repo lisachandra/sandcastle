@@ -28,6 +28,7 @@ import { fetchLiveQueueState } from "./live.js";
 import { type QueueManifest, readQueueManifest } from "./manifest.js";
 import { clearAfterReferences, deleteSequence, removeIssue } from "./mutations.js";
 import { emitText } from "./output.js";
+import { draftLandPr } from "./pr-draft.js";
 import { transactQueueManifest } from "./persist.js";
 
 /** Integration statuses where the branch is composed and the only work left is the human merge. */
@@ -168,7 +169,16 @@ export interface LandCommand {
 }
 
 /** Commands that publish the PR; `--create-pr` runs them, the default prints them. */
-export function landPrCommands(target: LandTarget, base: string): Array<LandCommand> {
+export function landPrCommands(
+	target: LandTarget,
+	base: string,
+	draft?: string,
+): Array<LandCommand> {
+	const closing = target.issues.map((issue) => `Closes #${issue}`).join("\n");
+	const body =
+		draft === undefined
+			? landPrBody(target)
+			: `${draft}\n\n${closing}\n\nComposed by \`sandcastle queue land --name ${target.name}\`.`;
 	const branch = integrationBranch(target.name);
 	const title = landPrTitle(target);
 	const push = ["push", "-u", "origin", branch];
@@ -182,7 +192,7 @@ export function landPrCommands(target: LandTarget, base: string): Array<LandComm
 		"--title",
 		title,
 		"--body",
-		landPrBody(target),
+		body,
 	];
 	return [
 		{ args: push, file: "git", line: `git ${push.join(" ")}` },
@@ -193,7 +203,7 @@ export function landPrCommands(target: LandTarget, base: string): Array<LandComm
 				`gh pr create --base ${base} --head ${branch} \\`,
 				`  --title ${JSON.stringify(title)} \\`,
 				"  --body \"$(cat <<'EOF'",
-				landPrBody(target),
+				body,
 				"EOF",
 				')"',
 			].join("\n"),
@@ -203,6 +213,7 @@ export function landPrCommands(target: LandTarget, base: string): Array<LandComm
 
 /** Injectable seams: agent composition, the integration manifest, the reset, and the shell. */
 export interface LandDeps {
+	draft?: (options: CliOptions, target: LandTarget) => Promise<string>;
 	compose?: (options: CliOptions, target: LandTarget) => Promise<void>;
 	integration?: (name: string) => undefined | IntegrationManifest;
 	reset?: (name: string) => void;
@@ -414,7 +425,12 @@ function existingPullRequest(run: LandDeps["run"], branch: string): string | und
 }
 
 /** Prints the next human action: the commands that open the PR, or the URL that already exists. */
-function reportPullRequest(options: CliOptions, target: LandTarget, run: LandDeps["run"]): void {
+async function reportPullRequest(
+	options: CliOptions,
+	target: LandTarget,
+	run: LandDeps["run"],
+	draft: NonNullable<LandDeps["draft"]>,
+): Promise<void> {
 	const branch = integrationBranch(target.name);
 	const open = existingPullRequest(run, branch);
 	if (open !== undefined) {
@@ -443,7 +459,8 @@ function reportPullRequest(options: CliOptions, target: LandTarget, run: LandDep
 
 	const url = existingPullRequest(run, branch);
 	const urlSuffix = url === undefined ? "" : `: ${url}`;
-	for (const command of landPrCommands(target, options.base)) {
+	const body = await draft(options, target);
+	for (const command of landPrCommands(target, options.base, body)) {
 		run?.(command.file, command.args);
 	}
 
@@ -606,5 +623,5 @@ export async function runQueueLand(options: CliOptions, deps: LandDeps = {}): Pr
 		);
 	}
 
-	reportPullRequest(options, target, run);
+	await reportPullRequest(options, target, run, deps.draft ?? draftLandPr);
 }

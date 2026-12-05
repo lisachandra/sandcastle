@@ -150,7 +150,7 @@ export function getLatestReviewMarker(issueNumber: string): undefined | ReviewMa
 	const data = JSON.parse(output) as { comments?: Array<{ body?: string }> };
 	const markers: Array<ReviewMarker> = (data.comments ?? []).flatMap((comment) => {
 		const markerPattern = new RegExp(
-			String.raw`^[^\S\r\n]*(${"`"}?)${escapeRegExp(config.reviewMarker)}\s*:\s*(APPROVED|BLOCKED)\1[^\S\r\n]*$`,
+			String.raw`^[^\S\r\n]*(${"`"}|\*\*|__|)${escapeRegExp(config.reviewMarker)}\s*:\s*(APPROVED|BLOCKED)\1[^\S\r\n]*$`,
 			"gim",
 		);
 		const matches = [...(comment.body ?? "").matchAll(markerPattern)];

@@ -153,6 +153,11 @@ async function runSetup(options: CliOptions): Promise<void> {
 }
 
 export async function main(): Promise<void> {
+	if (process.argv[2] === "session-inspect") {
+		const { runSessionInspect } = await import("./session-inspect.js");
+		runSessionInspect(process.argv.slice(3));
+		return;
+	}
 	if (process.argv[2] === "group-checkpoint") {
 		const { runCheckpointCommand } = await import("./execution/ledger.js");
 		runCheckpointCommand(process.argv.slice(3), process.cwd());

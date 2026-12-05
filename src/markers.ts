@@ -6,7 +6,11 @@
  * cleared before every run so stale files can never complete a later phase.
  */
 
-import type { SandboxRunOptions, SandboxRunResult } from "@ai-hero/sandcastle";
+import {
+	type SandboxRunOptions,
+	type SandboxRunResult,
+	StructuredOutputError,
+} from "@ai-hero/sandcastle";
 
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, resolve as pathResolve } from "node:path";
@@ -238,11 +242,12 @@ export async function runMarkerPhase(params: {
 		 * the attempt's success was invisible. The marker is proof enough — it was cleared at the top
 		 * of this attempt, so only this attempt can have written it, and the retry that would
 		 * otherwise consume the error deletes it as its first act, destroying the evidence and
-		 * re-running a phase that had already finished. The commits field is the only result any
-		 * caller reads; upstream collects commits after the abort, so an empty list is the honest
-		 * value and the implement caller unions it with the attempts it has already recorded.
+		 * re-running a phase that had already finished. Structured-output failures are different:
+		 * a marker cannot replace a rejected plan, so preserve those errors for caller validation.
+		 * For ordinary phases upstream collects commits after the abort, so an empty list is the
+		 * honest value and the implement caller unions it with previously recorded attempts.
 		 */
-		if (markerExists(params.marker)) {
+		if (markerExists(params.marker) && !(err instanceof StructuredOutputError)) {
 			console.warn(
 				`  ⚠ ${params.name} ${err instanceof PhaseBudgetError ? "hit the phase budget" : "failed"}, ` +
 					"but the completion marker exists — treating the attempt as complete.",

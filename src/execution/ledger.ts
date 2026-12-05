@@ -11,6 +11,8 @@ import { branchTip, git, isAncestor, registeredWorktrees, resolveCommit } from "
 import { config, normalizedPath, stateRoot, worktreePathForBranch } from "../runtime.js";
 import { assertCommitSigned, readCommitSigningPolicy } from "../signing.js";
 
+import { retainedChangesSchema } from "./changes.js";
+
 const issueSchema = z.string().regex(/^\d+$/u);
 const idSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u);
 export const groupPlanSchema = z.object({
@@ -70,6 +72,7 @@ export const groupLedgerSchema = z.object({
 		})
 		.optional(),
 	cleanupPending: z.boolean().optional(),
+	retainedChanges: retainedChangesSchema.optional(),
 	setupDone: z.boolean(),
 	setupError: z.string().optional(),
 	lastError: z.string().optional(),
@@ -176,9 +179,8 @@ export function checkpointGroup(
 	if (!isAncestor(group.base.commit, commit)) {
 		throw new Error("Checkpoint does not contain the group's base");
 	}
-	if (git(["status", "--porcelain", "--untracked-files=normal"], cwd) !== "") {
-		throw new Error("Commit tracked and untracked work before checkpointing");
-	}
+	// Checkpoints bind committed HEAD; the runner reconciles remaining changes before
+	// accepting the phase, publishing refs, or considering worktree cleanup.
 	if (evidence.trim() === "") {
 		throw new Error("Checkpoint requires acceptance and validation evidence");
 	}

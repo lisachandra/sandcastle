@@ -1,8 +1,10 @@
 /* Rolling grouped execution beneath one unchanged integration batch. */
-import { Output } from "@ai-hero/sandcastle";
+import { Output, StructuredOutputError } from "@ai-hero/sandcastle";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
+import { retainedChangesMatch, worktreeChanges } from "./changes.js";
 
 import { cancellation } from "../cancel.js";
 import type { CliOptions } from "../cli.js";
@@ -71,7 +73,7 @@ function activeGroup(batch: string): GroupLedger | undefined {
 		(group) =>
 			group.status !== "published" ||
 			group.lastError !== undefined ||
-			group.cleanupPending === true,
+			(group.cleanupPending === true && group.retainedChanges === undefined),
 	);
 	if (unfinished.length > 1) {
 		throw new Error(`Multiple unfinished execution groups for ${batch}`);
@@ -167,12 +169,16 @@ async function planGroup(
 		const sandbox = await createIssueSandbox(group.branch, undefined, group.base.commit);
 		const before = resolveCommit("HEAD", sandbox.worktreePath);
 		let output: unknown;
+		let outputError: StructuredOutputError | undefined;
 		try {
 			await runPhase(
 				`group planner ${group.id}`,
 				() => ({
 					logPath: groupLog(group),
 					digest: false,
+					completionContext: {
+						before: "the schema-valid <plan> JSON object is supplied",
+					},
 					marker: markerPath(`${group.id}.planner`),
 					name: `group planner ${group.id}`,
 					promptFile: resolve(templateRoot, "plan-group.md"),
@@ -200,17 +206,23 @@ async function planGroup(
 				}),
 				2,
 			);
+		} catch (err) {
+			if (!(err instanceof StructuredOutputError)) {
+				throw err;
+			}
+			outputError = err;
 		} finally {
 			await sandbox.close();
 		}
 		try {
-			if (
-				resolveCommit("HEAD", sandbox.worktreePath) !== before ||
-				git(["status", "--porcelain"], sandbox.worktreePath) !== ""
-			) {
-				throw new Error(
-					"Planner changed the worktree; preserve it for inspection before resuming",
-				);
+			const replan = await reconcileChanges(group, sandbox.worktreePath, "planner", reloader);
+			if (replan || resolveCommit("HEAD", sandbox.worktreePath) !== before) {
+				diagnostic =
+					"Planning inputs changed; generate a fresh plan against the current worktree.";
+				continue;
+			}
+			if (outputError) {
+				throw new Error(`${outputError.message}: ${JSON.stringify(outputError.cause)}`);
 			}
 			const plan = groupPlanSchema.parse(output);
 			validateGroupPlan(plan, group.candidates, config.execution.groupSize);
@@ -329,14 +341,15 @@ async function executeGroup(
 				}),
 				2,
 			);
+			if (await reconcileChanges(group, worktree, phase, reloader)) {
+				delete group.retainedChanges;
+				await reconcileChanges(group, worktree, phase, reloader);
+			}
 			// Checkpoints are written by a separate CLI process during the phase.
 			const fresh = readGroup(group.id)!;
 			group.checkpoints = fresh.checkpoints;
 			if (phase !== "design") {
 				assertGroupCheckpoints(group, phase);
-			}
-			if (git(["status", "--porcelain"], worktree) !== "") {
-				throw new Error("Group phase left uncommitted changes");
 			}
 			group.selections = { ...group.selections, [phase]: reloader.step(phase) };
 			group.phases[phase] = true;
@@ -351,6 +364,143 @@ async function executeGroup(
 		await sandbox.close();
 	}
 }
+const reconciliationSchema = z.object({
+	paths: z.array(z.object({ path: z.string().min(1), reason: z.string().min(1) })),
+	replan: z.boolean(),
+});
+
+async function reconcileChanges(
+	group: GroupLedger,
+	worktree: string,
+	context: string,
+	reloader: ConfigReloader,
+): Promise<boolean> {
+	let diagnostic = "";
+	let replan = false;
+	const initialHead = resolveCommit("HEAD", worktree);
+	while (!cancellation.requested()) {
+		const before = worktreeChanges(worktree);
+		if (!before && diagnostic === "") {
+			delete group.retainedChanges;
+			group.checkpoints = readGroup(group.id)?.checkpoints ?? group.checkpoints;
+			if (context === "review") {
+				assertGroupCheckpoints(group, "review");
+			}
+			writeGroup(group);
+			return false;
+		}
+		if (before && diagnostic === "" && retainedChangesMatch(before, group.retainedChanges)) {
+			return replan;
+		}
+		note(
+			group,
+			`Reconciling uncommitted changes (${context}): ${before?.paths.join(", ") ?? "clean; evidence correction required"}`,
+		);
+		let output: unknown;
+		try {
+			await runPhase(
+				`reconcile ${group.id}`,
+				() => ({
+					logPath: groupLog(group),
+					digest: false,
+					marker: markerPath(`${group.id}.reconcile`),
+					name: `reconcile group ${group.id}`,
+					completionContext: {
+						before: "all remaining paths are assessed and the reconciliation JSON is supplied",
+					},
+					promptFile: resolve(templateRoot, "reconcile-group.md"),
+					promptArgs: {
+						GROUP: group.id,
+						CONTEXT: context,
+						CHANGES: JSON.stringify(
+							before ?? {
+								head: resolveCommit("HEAD", worktree),
+								paths: [],
+								status: "",
+							},
+						),
+						DIAGNOSTIC: diagnostic,
+						MEMBERS: JSON.stringify(group.plan?.issues ?? []),
+						CHECKPOINT: `${JSON.stringify(process.execPath)} ${JSON.stringify(resolve(dirname(fileURLToPath(import.meta.url)), "../main.js"))} group-checkpoint --group ${group.id}`,
+					},
+					run: async (options) => {
+						const result = await io.run({
+							...options,
+							cwd: worktree,
+							sandbox: sandboxProvider,
+							branchStrategy: { type: "head" },
+							output: Output.object({
+								schema: reconciliationSchema,
+								tag: "reconciliation",
+							}),
+						});
+						({ output } = result);
+						return result;
+					},
+					scope: `${group.id}.session`,
+					sessionScope: `${group.id}.session`,
+					selection: reloader.step(context === "planner" ? "planner" : "review"),
+				}),
+				2,
+			);
+			const decision = reconciliationSchema.parse(output);
+			replan ||= decision.replan;
+			const after = worktreeChanges(worktree);
+			if (after) {
+				const approval = { ...after, paths: decision.paths };
+				if (!retainedChangesMatch(after, approval)) {
+					throw new Error("Assess every remaining dirty path exactly once");
+				}
+				// A changed dirty tree must be assessed again, not inherit approval of the old snapshot.
+				if (before?.fingerprint !== after.fingerprint) {
+					diagnostic =
+						"Worktree changed during reconciliation. Inspect the new snapshot and assess it again.";
+					continue;
+				}
+				group.retainedChanges = approval;
+			} else {
+				if (decision.paths.length > 0) {
+					throw new Error("Assess every remaining dirty path exactly once");
+				}
+				delete group.retainedChanges;
+			}
+			group.checkpoints = readGroup(group.id)?.checkpoints ?? group.checkpoints;
+			if (context === "review") {
+				try {
+					assertGroupCheckpoints(group, "review");
+				} catch (err) {
+					delete group.retainedChanges;
+					diagnostic = `${String(err)}. Refresh every member review checkpoint at final HEAD before finishing reconciliation.`;
+					continue;
+				}
+			}
+			writeGroup(group);
+			return (
+				replan ||
+				((context === "planner" || context === "publication") &&
+					initialHead !== resolveCommit("HEAD", worktree))
+			);
+		} catch (err) {
+			if (
+				!(err instanceof StructuredOutputError) &&
+				!(err instanceof z.ZodError) &&
+				!(
+					err instanceof Error &&
+					err.message === "Assess every remaining dirty path exactly once"
+				)
+			) {
+				throw err;
+			}
+			diagnostic =
+				err instanceof StructuredOutputError
+					? `${err.message}: ${JSON.stringify(err.cause)}`
+					: String(err);
+			note(group, `Reconciliation needs correction: ${diagnostic}`);
+		}
+	}
+	throw new Error("Reconciliation cancelled; worktree preserved");
+}
+
 function assertApproved(members: Array<string>): void {
 	for (const member of members) {
 		if (getLatestReviewMarker(member) !== "APPROVED") {
@@ -358,17 +508,25 @@ function assertApproved(members: Array<string>): void {
 		}
 	}
 }
-export function publishGroup(group: GroupLedger, options: CliOptions): void {
+export async function publishGroup(group: GroupLedger, options: CliOptions): Promise<void> {
+	const worktree = worktreePathForBranch(group.branch);
+	if (
+		existsSync(worktree) &&
+		(await reconcileChanges(group, worktree, "publication", reloaderFor(options)))
+	) {
+		group.phases.review = false;
+		delete group.reviewHead;
+		group.status = "running";
+		writeGroup(group);
+		await executeGroup(group, options, reloaderFor(options));
+	}
 	const head = assertGroupCheckpoints(group, "review");
 	if (head !== group.reviewHead) {
 		throw new Error("Group head changed after review");
 	}
 	const members = group.plan!.issues.map((member) => member.issue);
 	assertApproved(members);
-	const worktree = worktreePathForBranch(group.branch);
-	if (existsSync(worktree) && git(["status", "--porcelain"], worktree) !== "") {
-		throw new Error("Group is dirty; refusing publication or cleanup");
-	}
+	const retained = existsSync(worktree) ? worktreeChanges(worktree) : undefined;
 	// Preflight every ref before creating any: never rewrite a legacy member's work.
 	for (const member of members) {
 		const previous = branchTip(issueBranch(member));
@@ -436,6 +594,13 @@ export function publishGroup(group: GroupLedger, options: CliOptions): void {
 				(branch) => `${branch}:refs/heads/${branch}`,
 			),
 		]);
+		if (retained || (existsSync(worktree) && worktreeChanges(worktree))) {
+			note(
+				group,
+				"All group/member branches pushed; retaining worktree with agent-assessed uncommitted changes. Cleanup remains pending.",
+			);
+			return;
+		}
 		note(group, "All group/member branches pushed; removing shared worktree once");
 		removeWorktree(worktree, { force: true });
 		group.cleanupPending = false;
@@ -474,8 +639,24 @@ export async function runGroupedBatch(
 			getLatestReviewMarker(next) === "APPROVED"
 		) {
 			const tip = branchTip(issueBranch(next));
-			if (!tip || !isAncestor(resolveCommit(base), tip.commit)) {
+			const baseCommit = resolveCommit(base);
+			if (!tip) {
 				throw new Error(`Completed #${next} no longer chains from ${base}`);
+			}
+			if (!isAncestor(baseCommit, tip.commit)) {
+				// The initial base may advance while a batch runs; member predecessors may not.
+				const original = previous?.base;
+				if (
+					processed.length !== 0 ||
+					!original?.commit ||
+					original.ref !== base ||
+					!isAncestor(original.commit, baseCommit) ||
+					!isAncestor(original.commit, tip.commit)
+				) {
+					throw new Error(
+						`Completed #${next} no longer chains from ${base}; verify its recorded base and predecessor ancestry before resuming`,
+					);
+				}
 			}
 			if (!tip.local && !ensureLocalBranch(issueBranch(next))) {
 				throw new Error(`Could not restore completed #${next}`);
@@ -573,7 +754,7 @@ export async function runGroupedBatch(
 			if (group.status !== "reviewed" && group.status !== "published") {
 				await executeGroup(group, options, reloader);
 			}
-			publishGroup(group, options);
+			await publishGroup(group, options);
 			const members = group.plan!.issues.map((member) => member.issue);
 			processed.push(...members);
 			dispatched += members.length;

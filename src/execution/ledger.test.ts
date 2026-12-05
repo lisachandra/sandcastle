@@ -187,7 +187,7 @@ describe("durable group checkpoints", () => {
 		assert.throws(() => assertGroupCheckpoints(readGroup(group.id)!, "review"), /lacks review/);
 	});
 
-	test("rejects wrong checkout, absent registration, dirty work, and foreign members", () => {
+	test("rejects wrong checkout, absent registration, and foreign members but permits provisional dirty checkpoints", () => {
 		const group = stage();
 		stubGit(group);
 		const cwd = worktreePathForBranch(group.branch);
@@ -205,10 +205,8 @@ describe("durable group checkpoints", () => {
 			/registered/,
 		);
 		stubGit(group, { dirty: true });
-		assert.throws(
-			() => checkpointGroup(group.id, "1", "implement", "passed", cwd),
-			/Commit tracked/,
-		);
+		checkpointGroup(group.id, "1", "implement", "passed", cwd);
+		assert.equal(readGroup(group.id)?.checkpoints["1"]?.implement?.evidence, "passed");
 	});
 
 	test("missing or stale final-head evidence never completes a group", () => {

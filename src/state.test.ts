@@ -83,6 +83,21 @@ describe("phase state", () => {
 		cleanupIssueArtifacts(issue);
 	});
 
+	test("standalone bold review markers are recognized without accepting prose or mismatched wrappers", () => {
+		const issue = uniqueIssue();
+		stubExecSync(
+			JSON.stringify({
+				comments: [
+					{ body: "Sandcastle-Review: BLOCKED" },
+					{ body: "**Sandcastle-Review: APPROVED**" },
+					{ body: "Quoting **Sandcastle-Review: BLOCKED** in prose" },
+					{ body: "**Sandcastle-Review: BLOCKED`" },
+				],
+			}),
+		);
+		assert.equal(getLatestReviewMarker(issue), "APPROVED");
+	});
+
 	test("recorded commits are combined, never replaced", () => {
 		assert.deepEqual(
 			unionCommits(["a"], []),

@@ -241,6 +241,36 @@ describe("queue landing", () => {
 		);
 	});
 
+	test("authorized publication drafts before push and preserves runner-owned issue closures", async () => {
+		stageQueue();
+		const calls: Array<string> = [];
+		await runQueueLand(
+			parseArgs(["queue", "land", "--name", "ui-wiring-work", "--create-pr"]),
+			{
+				compose: async () => {},
+				integration: () => composition("ready-for-human-merge", [tailMember], "def5678"),
+				draft: async () => {
+					calls.push("draft");
+					return "## Summary\nSkill-backed draft";
+				},
+				run: (file, args) => {
+					if (args[0] === "pr" && args[1] === "view") {
+						return "";
+					}
+					calls.push(file);
+					if (file === "gh") {
+						assert.match(
+							args[args.indexOf("--body") + 1]!,
+							/Skill-backed draft[\s\S]*Closes #382/,
+						);
+					}
+					return "";
+				},
+			},
+		);
+		assert.deepEqual(calls, ["draft", "git", "gh"]);
+	});
+
 	test("publishes with one push and one PR: sandcastle never merges", () => {
 		const commands = landPrCommands(resolveLandTarget(manifest(), "ui-wiring-work"), "main");
 

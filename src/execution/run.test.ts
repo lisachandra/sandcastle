@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, test, vi } from "vitest";
 
-import type { SandboxRunOptions } from "@ai-hero/sandcastle";
+import { type SandboxRunOptions, StructuredOutputError } from "@ai-hero/sandcastle";
 import type { PhaseAttempt } from "../phase.js";
 import type { SetupOutput } from "../config.js";
 import type { processSequentialIssue } from "../sequential.js";
@@ -114,9 +114,11 @@ function stage() {
 	doubles.order = [first, second];
 	const refs = new Map<string, string>();
 	const calls: Array<string> = [];
+	const rejectedAncestry = new Set<string>();
 	let pushFails = false;
 	let blocked = false;
 	let dirty = false;
+	let currentHead = head;
 	let crash = false;
 	let appended = false;
 	const directory = resolve(stateRoot, config.dir, "execution");
@@ -170,11 +172,14 @@ function stage() {
 			return "false";
 		}
 		if (args[0] === "merge-base") {
+			if (rejectedAncestry.has(`${args[2]}:${args[3]}`)) {
+				throw new Error("not an ancestor");
+			}
 			return "";
 		}
 		if (args[0] === "worktree") {
 			const g = group();
-			return `worktree ${worktreePathForBranch(g.branch)}\nHEAD ${head}\nbranch refs/heads/${g.branch}\n\n`;
+			return `worktree ${worktreePathForBranch(g.branch)}\nHEAD ${currentHead}\nbranch refs/heads/${g.branch}\n\n`;
 		}
 		if (args[0] === "branch") {
 			return group().branch;
@@ -185,7 +190,7 @@ function stage() {
 		if (args[0] === "rev-parse") {
 			const ref = args.at(-1)!.replace("^{commit}", "");
 			if (ref === "HEAD" || ref.startsWith("refs/heads/sandcastle/group-")) {
-				return head;
+				return currentHead;
 			}
 			if (ref === "main") {
 				return base;
@@ -217,7 +222,18 @@ function stage() {
 		}
 		throw new Error(`unexpected ${command} ${args.join(" ")}`);
 	}) as typeof io.execFileSync;
-	io.run = (async () => {
+	io.run = (async (options: Parameters<typeof io.run>[0]) => {
+		if (options.name?.startsWith("reconcile")) {
+			return {
+				...emptyRun(),
+				output: {
+					paths: dirty
+						? [{ path: "source.ts", reason: "Unrelated retained operator change" }]
+						: [],
+					replan: false,
+				},
+			};
+		}
 		const g = group();
 		track(g);
 		return {
@@ -287,6 +303,7 @@ function stage() {
 		first,
 		second,
 		refs,
+		rejectedAncestry,
 		calls,
 		implemented,
 		options,
@@ -303,6 +320,13 @@ function stage() {
 		makeDirty: () => {
 			dirty = true;
 		},
+		makeClean: () => {
+			dirty = false;
+		},
+		commitCorrection: () => {
+			currentHead = "c".repeat(40);
+			dirty = false;
+		},
 		interrupt: () => {
 			crash = true;
 		},
@@ -313,6 +337,58 @@ function stage() {
 }
 
 describe("grouped batch lifecycle", () => {
+	test("planner corrects provider schema errors with the actual diagnostic", async () => {
+		const s = stage();
+		const { run } = io;
+		let attempts = 0;
+		io.run = (async (options: Parameters<typeof io.run>[0]) => {
+			attempts++;
+			if (attempts === 1) {
+				throw new StructuredOutputError("plan failed schema validation", {
+					tag: "plan",
+					rawMatched: "{}",
+					commits: [],
+					branch: "test",
+					cause: [{ path: ["issues", 0, "acceptance"], message: "Expected string" }],
+				});
+			}
+			assert.match(String(options.promptArgs?.DIAGNOSTIC), /acceptance.*Expected string/);
+			return run(options);
+		}) as typeof io.run;
+		await runGroupedBatch("group-test", doubles.order, s.options);
+		assert.equal(attempts, 2);
+		assert.equal(s.group().status, "published");
+	});
+
+	test.each(["missing", "acceptance object", "plan array"])(
+		"planner refuses %s output after three corrections without implementing",
+		async (shape) => {
+			const s = stage();
+			const { run } = io;
+			let attempts = 0;
+			io.run = (async (options: Parameters<typeof io.run>[0]) => {
+				attempts++;
+				const result = await run(options);
+				const { output } = result as unknown as { output: Record<string, unknown> };
+				if (shape === "missing") {
+					return { ...result, output: undefined };
+				}
+				if (shape === "acceptance object") {
+					output.issues = [{ issue: s.first, acceptance: { AC1: "criterion" } }];
+				} else {
+					output.plan = ["slice one"];
+				}
+				return result;
+			}) as typeof io.run;
+			await assert.rejects(
+				runGroupedBatch("group-test", doubles.order, s.options),
+				/Group planner failed validation/,
+			);
+			assert.equal(attempts, 3);
+			assert.deepEqual(s.implemented, []);
+		},
+	);
+
 	test("operator cancellation starts no planner and preserves pending work", async () => {
 		const s = stage();
 		cancellation.request();
@@ -347,7 +423,74 @@ describe("grouped batch lifecycle", () => {
 		assert.deepEqual(s.implemented, [s.second]);
 	});
 
-	test("dirty phase output is retained instead of published or deleted", async () => {
+	test("completed legacy prefix resumes after main advances before grouping untouched members", async () => {
+		const s = stage();
+		writeState({
+			issue: s.first,
+			branch: issueBranch(s.first),
+			base: { ref: "main", commit: head },
+			model: "test",
+			effort: "high",
+			phases: {
+				design: { status: "done", timestamp: "now" },
+				implement: { status: "done", timestamp: "now", extra: { commits: [head] } },
+				review: { status: "done", timestamp: "now" },
+			},
+		});
+		s.refs.set(issueBranch(s.first), head);
+		s.rejectedAncestry.add(`${base}:${head}`);
+		assert.deepEqual(await runGroupedBatch("group-test", doubles.order, s.options), [
+			s.first,
+			s.second,
+		]);
+		assert.deepEqual(s.implemented, [s.second]);
+	});
+
+	test.each(["missing", "changed ref", "rewritten main", "rewritten member", "predecessor"])(
+		"completed prefix rejects unsafe %s ancestry",
+		async (scenario) => {
+			const s = stage();
+			const original = "c".repeat(40);
+			for (const issue of scenario === "predecessor" ? [s.first, s.second] : [s.first]) {
+				writeState({
+					issue,
+					branch: issueBranch(issue),
+					base:
+						scenario === "missing"
+							? undefined
+							: {
+									ref: scenario === "changed ref" ? "other" : "main",
+									commit: original,
+								},
+					model: "test",
+					effort: "high",
+					phases: {
+						design: { status: "done", timestamp: "now" },
+						implement: { status: "done", timestamp: "now", extra: { commits: [head] } },
+						review: { status: "done", timestamp: "now" },
+					},
+				});
+				s.refs.set(issueBranch(issue), issue === s.first ? head : original);
+			}
+			s.rejectedAncestry.add(`${base}:${head}`);
+			const invalidEdges: Record<string, string> = {
+				"rewritten main": `${original}:${base}`,
+				"rewritten member": `${original}:${head}`,
+				"predecessor": `${head}:${original}`,
+			};
+			const invalidEdge = invalidEdges[scenario];
+			if (invalidEdge) {
+				s.rejectedAncestry.add(invalidEdge);
+			}
+			await assert.rejects(
+				runGroupedBatch("group-test", doubles.order, s.options),
+				/no longer chains.*verify its recorded base/,
+			);
+			assert.equal(doubles.run.mock.calls.length, 0);
+		},
+	);
+
+	test("agent-approved dirty phase output continues and publishes without deleting retained work", async () => {
 		const s = stage();
 		const run = doubles.run.getMockImplementation()!;
 		doubles.run.mockImplementation(async (attempt) => {
@@ -357,12 +500,87 @@ describe("grouped batch lifecycle", () => {
 			}
 			return result;
 		});
-		await assert.rejects(
-			runGroupedBatch("group-test", doubles.order, s.options),
-			/uncommitted/,
-		);
-		assert.equal(s.refs.size, 0);
+		s.options = { ...s.options, pushAndDelete: true };
+		await runGroupedBatch("group-test", doubles.order, s.options);
+		assert.equal(s.refs.size, 2);
+		assert.equal(s.group().status, "published");
+		assert.equal(s.group().cleanupPending, true);
+		assert.equal(s.group().retainedChanges?.paths[0]?.path, "source.ts");
 		assert.equal(doubles.remove.mock.calls.length, 0);
+		await runGroupedBatch("group-test", doubles.order, s.options);
+		assert.equal(doubles.run.mock.calls.length, 3);
+	});
+
+	test("agent commits corrections and retries incomplete dirty-path assessment before continuing", async () => {
+		const s = stage();
+		const run = doubles.run.getMockImplementation()!;
+		doubles.run.mockImplementation(async (attempt) => {
+			const result = await run(attempt);
+			if (attempt.name?.startsWith("design")) {
+				s.makeDirty();
+			}
+			return result;
+		});
+		const planner = io.run;
+		let assessments = 0;
+		io.run = (async (options: Parameters<typeof io.run>[0]) => {
+			if (!options.name?.startsWith("reconcile")) {
+				return planner(options);
+			}
+			assessments++;
+			if (assessments === 1) {
+				return { ...emptyRun(), output: { paths: [], replan: false } };
+			}
+			s.commitCorrection();
+			return { ...emptyRun(), output: { paths: [], replan: false } };
+		}) as typeof io.run;
+		await runGroupedBatch("group-test", doubles.order, s.options);
+		assert.equal(assessments, 2);
+		assert.equal(s.group().status, "published");
+		assert.equal(s.group().retainedChanges, undefined);
+	});
+
+	test("review corrections request fresh checkpoints even after all dirt is committed", async () => {
+		const s = stage();
+		const run = doubles.run.getMockImplementation()!;
+		doubles.run.mockImplementation(async (attempt) => {
+			const result = await run(attempt);
+			if (attempt.name?.startsWith("review")) {
+				s.makeDirty();
+			}
+			return result;
+		});
+		const planner = io.run;
+		let assessments = 0;
+		io.run = (async (options: Parameters<typeof io.run>[0]) => {
+			if (!options.name?.startsWith("reconcile")) {
+				return planner(options);
+			}
+			assessments++;
+			if (assessments === 1) {
+				s.commitCorrection();
+			} else {
+				assert.match(
+					String(options.promptArgs?.DIAGNOSTIC),
+					/Refresh every member review checkpoint/,
+				);
+				const g = s.group();
+				for (const member of g.plan!.issues) {
+					checkpointGroup(
+						g.id,
+						member.issue,
+						"review",
+						"correction verified at final head",
+						worktreePathForBranch(g.branch),
+					);
+				}
+			}
+			return { ...emptyRun(), output: { paths: [], replan: false } };
+		}) as typeof io.run;
+		await runGroupedBatch("group-test", doubles.order, s.options);
+		assert.equal(assessments, 2);
+		assert.equal(s.refs.get(issueBranch(s.first)), "c".repeat(40));
+		assert.equal(s.group().reviewHead, "c".repeat(40));
 	});
 
 	test("several issues share one setup, plan, review, and final compatibility head", async () => {

@@ -10,6 +10,8 @@
  * caps the retries when a caller wants exhaustion instead of persistence.
  */
 
+import { StructuredOutputError } from "@ai-hero/sandcastle";
+
 import { CancelError, cancellation } from "./cancel.js";
 import { PhaseBudgetError } from "./markers.js";
 import { ZcodePreflightError } from "./providers/zcode-preflight.js";
@@ -58,7 +60,7 @@ export function isFatalProviderError(err: unknown): boolean {
 	 * would sleep through the backoff and resume work they stopped. It is checked here as well as in
 	 * the loop so every existing caller of this predicate agrees about it.
 	 */
-	if (err instanceof CancelError) {
+	if (err instanceof CancelError || err instanceof StructuredOutputError) {
 		return true;
 	}
 
