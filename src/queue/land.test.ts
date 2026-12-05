@@ -6,6 +6,7 @@ import { parseArgs } from "../cli.js";
 import { config, io } from "../runtime.js";
 import { registerTestHooks, tmpRoot } from "../test-helpers.js";
 import {
+	compositionDrift,
 	landPrBody,
 	landPrCommands,
 	landPrTitle,
@@ -188,19 +189,76 @@ describe("queue landing", () => {
 		assert.match(stale[0] ?? "", /composed from issue-382, but the batch's tail is now #383/u);
 	});
 
-	test("reports a member branch that moved after it was composed", () => {
+	test("reports a member branch that was rewritten after it was composed", () => {
 		const target = resolveLandTarget(manifest(), "ui-wiring-work");
 		const stale = staleComposition(
 			composition("aborted", [tailMember]),
 			target,
 			() => "c0ffee7",
+			() => false,
 		);
 
 		assert.equal(stale.length, 1);
 		assert.match(
 			stale[0] ?? "",
-			/issue-383 moved to c0ffee7 since it was composed at def5678/u,
+			/issue-383 was rewritten to c0ffee7 since it was composed at def5678/u,
 		);
+	});
+
+	test("a member branch that only gained commits is merged forward, not rebuilt", () => {
+		const target = resolveLandTarget(manifest(), "ui-wiring-work");
+		const drift = compositionDrift(
+			composition("ready-for-human-merge", [tailMember], "def5678"),
+			target,
+			() => "c0ffee7",
+			() => true,
+		);
+
+		assert.deepEqual(drift.divergent, []);
+		assert.deepEqual(drift.advanced, [{ commit: "c0ffee7", index: 0 }]);
+		assert.equal(drift.grownTail, false);
+	});
+
+	test("a new tail that carries every composed source is appended, not rebuilt", () => {
+		const target = resolveLandTarget(manifest(), "ui-wiring-work");
+		const drift = compositionDrift(
+			composition("ready-for-human-merge", [staleMember], "abc1234"),
+			target,
+			(branch) => (branch === "sandcastle/issue-383" ? "def5678" : "abc1234"),
+			() => true,
+		);
+
+		assert.deepEqual(drift.divergent, []);
+		assert.equal(drift.grownTail, true);
+	});
+
+	test("queue land merges new member commits into a finished composition", async () => {
+		stageQueue();
+		const resets: Array<string> = [];
+		const advanced: Array<string> = [];
+
+		const output = await capture(async () => {
+			await runQueueLand(parseArgs(["queue", "land", "--name", "ui-wiring-work"]), {
+				advance: (composed) => {
+					advanced.push(composed.name);
+				},
+				compose: () => Promise.resolve(),
+				drift: () => ({
+					advanced: [{ commit: "c0ffee7", index: 0 }],
+					divergent: [],
+					grownTail: false,
+				}),
+				integration: () => composition("ready-for-human-merge", [tailMember], "def5678"),
+				reset: (name: string) => {
+					resets.push(name);
+				},
+				run: () => "",
+			});
+		});
+
+		assert.deepEqual(resets, [], "new commits must not throw the composition away");
+		assert.deepEqual(advanced, ["ui-wiring-work"]);
+		assert.match(output, /Merging new member commits/u);
 	});
 
 	test("reports a member the batch no longer carries", () => {

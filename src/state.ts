@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve as pathResolve } from "node:path";
 
-import { branchTip, countBranchCommits } from "./git.js";
+import { branchTip, countBranchCommits, isAncestor } from "./git.js";
 import { config, stateDir } from "./runtime.js";
 import type { PhaseName, PhaseState, PhaseStatus, ReviewVerdict } from "./types.js";
 
@@ -75,6 +75,22 @@ function branchHasCommits(state: PhaseState): boolean {
 }
 
 /**
+ * - Whether a grouped member's branch still carries the head its group reviewed.
+ * - @param state - Persisted phase state.
+ * - @returns True for an ungrouped member, or a branch at or ahead of the reviewed group head.
+ * - @remarks Commits on top of the reviewed head extend the work rather than void it, exactly as for
+ *   an individual issue; `review.requireReviewedHead` alone decides whether the approval lapses. A
+ *   rewound or rewritten branch no longer holds the reviewed work.
+ */
+export function groupedHeadHeld(state: PhaseState): boolean {
+	if (!state.group) {
+		return true;
+	}
+	const tip = branchTip(state.branch)?.commit;
+	return tip !== undefined && (tip === state.group.head || isAncestor(state.group.head, tip));
+}
+
+/**
  * - Whether the review phase reached a satisfied, terminal outcome.
  * - @param state - Persisted phase state, or `undefined` when there is none.
  * - @returns True for a completed review, or a review skipped because there was nothing to review.
@@ -85,7 +101,7 @@ function branchHasCommits(state: PhaseState): boolean {
  *   could never be complete, and every `queue run` would re-run it and fail the batch at hand-off.
  */
 export function isReviewComplete(state: undefined | PhaseState): boolean {
-	if (state?.group && branchTip(state.branch)?.commit !== state.group.head) {
+	if (state && !groupedHeadHeld(state)) {
 		return false;
 	}
 	const review = state?.phases.review;
@@ -122,7 +138,7 @@ export function isIssueComplete(issueNumber: string): boolean {
 		return false;
 	}
 
-	if (state.group && branchTip(state.branch)?.commit !== state.group.head) {
+	if (!groupedHeadHeld(state)) {
 		return false;
 	}
 	return recordedCommits(state).length > 0 || branchHasCommits(state);

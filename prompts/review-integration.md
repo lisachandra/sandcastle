@@ -19,6 +19,8 @@ Use these skills when available:
 - Inspect the complete diff with `git diff {{BASE_COMMIT}}...HEAD`.
 - Inspect the merge history so interactions between source groups are reviewed, not just each source in isolation.
 
+Scope: {{REVIEW_SCOPE}}
+
 Base: `{{BASE_REF}}` (`{{BASE_COMMIT}}`)
 Branch: `{{BRANCH}}`
 Sources:

@@ -15,7 +15,13 @@ import { z } from "zod";
 import { assertWithin } from "../containment.js";
 import { commitExists, git, gitTry, issueBranch, resolveCommit } from "../git.js";
 import { config, integrationsDir, logsDir, stateRoot } from "../runtime.js";
-import { isIssueApproved, isReviewComplete, readState, recordedReviewVerdict } from "../state.js";
+import {
+	groupedHeadHeld,
+	isIssueApproved,
+	isReviewComplete,
+	readState,
+	recordedReviewVerdict,
+} from "../state.js";
 import type {
 	IntegrationKind,
 	IntegrationManifest,
@@ -113,6 +119,9 @@ const integrationManifestSchema = z
 		name: z.string().regex(integrationNamePattern, "must be an integration name"),
 		reviewHead: z.string().optional(),
 		reviewVerdict: z.enum(["APPROVED", "BLOCKED"]).optional(),
+		priorReview: z
+			.object({ head: z.string().min(1), verdict: z.enum(["APPROVED", "BLOCKED"]) })
+			.optional(),
 		sources: z.array(integrationSourceSchema),
 		status: z.enum([
 			"created",
@@ -342,8 +351,10 @@ export function resolveIssueIntegrationSource(
 	}
 
 	const commit = (deps.resolveCommit ?? resolveCommit)(branch);
-	if (state?.group && commit !== state.group.head) {
-		throw new Error(`Cannot integrate issue #${issueNumber}: its grouped reviewed head moved`);
+	if (state?.group && !groupedHeadHeld(state)) {
+		throw new Error(
+			`Cannot integrate issue #${issueNumber}: its branch no longer contains the grouped reviewed head`,
+		);
 	}
 	return { branch, commit, issue: issueNumber, name: `issue-${issueNumber}`, order: 0 };
 }

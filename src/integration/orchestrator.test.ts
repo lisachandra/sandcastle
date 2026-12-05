@@ -9,7 +9,11 @@ import { emptyRun, gitStub, integrationsDir, registerTestHooks } from "../test-h
 import type { IntegrationManifest } from "../types.js";
 import type { SetupWorktreeOptions } from "../worktree.js";
 import { integrationLogPath } from "./manifest.js";
-import { continueIntegration, prepareIntegrationWorktree } from "./orchestrator.js";
+import {
+	continueIntegration,
+	integrationReviewScope,
+	prepareIntegrationWorktree,
+} from "./orchestrator.js";
 
 registerTestHooks();
 
@@ -416,6 +420,53 @@ describe("orchestrator state machine", () => {
 
 		assert.equal(reviewRan, false, "the approved tip must not be reviewed twice");
 		assert.equal(manifest.status, "ready-for-human-merge");
+
+		rmSync(join(integrationsDir, name), { force: true, recursive: true });
+	});
+
+	test("new commits re-review only the delta from the previous review", async () => {
+		const name = `orchestrate-delta-${Date.now()}`;
+		const worktree = join(integrationsDir, name, "worktree");
+		mkdirSync(worktree, { recursive: true });
+		const manifest = makeManifest(name);
+		manifest.reviewHead = "0ld0ld0ld000";
+		manifest.reviewVerdict = "APPROVED";
+
+		let prior: IntegrationManifest["priorReview"];
+		gitStub({
+			file: (args) => {
+				if (args[0] === "rev-parse" && args[1] === "--verify") {
+					return "deadbeef1234";
+				}
+
+				if (args[0] === "rev-parse" && args[1] === "--git-dir") {
+					return ".git";
+				}
+
+				return "";
+			},
+		});
+
+		await continueIntegration(manifest, "m", "low", "dirac", false, false, undefined, true, {
+			prepareWorktree: () => undefined,
+			runConflictResolver: async () => emptyRun(),
+			runIntegrationReview: async (target: IntegrationManifest) => {
+				prior = target.priorReview;
+				return verdictRun()(target);
+			},
+		});
+
+		assert.deepEqual(prior, { head: "0ld0ld0ld000", verdict: "APPROVED" });
+		assert.match(
+			integrationReviewScope({ ...manifest, priorReview: prior }),
+			/git diff 0ld0ld0ld000\.\.HEAD/u,
+		);
+		assert.equal(
+			manifest.priorReview,
+			undefined,
+			"a finished review supersedes its predecessor",
+		);
+		assert.equal(manifest.reviewHead, "deadbeef1234");
 
 		rmSync(join(integrationsDir, name), { force: true, recursive: true });
 	});

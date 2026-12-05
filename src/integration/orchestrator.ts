@@ -16,7 +16,14 @@ import type { SandboxRunResult } from "@ai-hero/sandcastle";
 import { existsSync, rmSync } from "node:fs";
 
 import type { SetupOutput } from "../config.js";
-import { git, gitTry, hasUnmergedPaths, mergeInProgress, resolveCommit } from "../git.js";
+import {
+	git,
+	gitTry,
+	hasUnmergedPaths,
+	isAncestor,
+	mergeInProgress,
+	resolveCommit,
+} from "../git.js";
 import { InvalidReviewVerdictError, markerPath, readReviewVerdict } from "../markers.js";
 import { runPhase } from "../phase.js";
 import { queueRulesForPrompt } from "../prompts/queue.js";
@@ -147,6 +154,24 @@ export async function runConflictResolver(
 }
 
 /**
+ * What the integration review has to examine. After newly merged commits invalidated a finished
+ * review, only those commits are new: the reviewer starts from them instead of the whole branch.
+ */
+export function integrationReviewScope(manifest: IntegrationManifest): string {
+	const prior = manifest.priorReview;
+	if (!prior || !isAncestor(prior.head, "HEAD", integrationBasePath(manifest))) {
+		return "This is the first review of this branch: review the whole composition.";
+	}
+	const verdict = `A previous review gave ${prior.verdict} at ${prior.head}; only the commits since are new.`;
+	const diff = `git diff ${prior.head}..HEAD`;
+	return (
+		`${verdict} Start from \`${diff}\`, check what those commits touch and how they interact ` +
+		"with the rest, and reuse that review's evidence for everything they leave unchanged. " +
+		"Do not re-review the whole composition from scratch."
+	);
+}
+
+/**
  * Run the integration review agent pass and record its marker.
  *
  * @returns The sandbox run result, for the same reason as {@link runConflictResolver}.
@@ -173,6 +198,7 @@ export async function runIntegrationReview(
 			QUEUE_RULES: queueRulesForPrompt({ composed: true }),
 
 			SETUP_NOTE: setupNote,
+			REVIEW_SCOPE: integrationReviewScope(manifest),
 			SKILLS: skillsForPrompt("review"),
 			SOURCES: JSON.stringify(manifest.sources, undefined, 2),
 		},
@@ -327,7 +353,13 @@ export async function continueIntegration(
 			);
 		} else {
 			manifest.status = "reviewing";
-			// A replacement review voids the verdict it replaces before it starts.
+			// A replacement review voids the verdict it replaces, keeping it as the delta's starting point.
+			if (manifest.reviewHead !== undefined && manifest.reviewVerdict !== undefined) {
+				manifest.priorReview = {
+					head: manifest.reviewHead,
+					verdict: manifest.reviewVerdict,
+				};
+			}
 			delete manifest.reviewVerdict;
 			delete manifest.reviewHead;
 			writeIntegrationManifest(manifest);
@@ -346,6 +378,7 @@ export async function continueIntegration(
 
 			manifest.reviewHead = resolveCommit("HEAD", worktree);
 			manifest.reviewVerdict = verdict;
+			delete manifest.priorReview;
 			writeIntegrationManifest(manifest);
 			if (verdict === "BLOCKED") {
 				throw new Error(

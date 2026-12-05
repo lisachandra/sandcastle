@@ -15,8 +15,13 @@
  */
 
 import type { CliOptions } from "../cli.js";
-import { branchTip } from "../git.js";
-import { integrationBranch, readIntegrationManifest } from "../integration/manifest.js";
+import { branchTip, isAncestor, issueBranch, resolveCommit } from "../git.js";
+import {
+	integrationBranch,
+	readIntegrationManifest,
+	resolveIssueIntegrationSource,
+	writeIntegrationManifest,
+} from "../integration/manifest.js";
 import {
 	resetIntegration,
 	resumeIntegration,
@@ -217,6 +222,8 @@ export interface LandDeps {
 	compose?: (options: CliOptions, target: LandTarget) => Promise<void>;
 	integration?: (name: string) => undefined | IntegrationManifest;
 	reset?: (name: string) => void;
+	advance?: (manifest: IntegrationManifest, target: LandTarget, drift: CompositionDrift) => void;
+	drift?: (manifest: IntegrationManifest, target: LandTarget) => CompositionDrift;
 	run?: (file: string, args: Array<string>) => string;
 }
 
@@ -331,47 +338,137 @@ const branchHead: BranchHead = (branch) => branchTip(branch)?.commit;
  * - @param target - The batch as the queue manifest defines it now.
  * - @param head - Branch-head lookup; defaults to the repository.
  * - @returns The divergences, empty when the composition still matches the batch.
- * - @remarks Two things make a composition unusable. A batch that grew a member after it was composed
- *   composes from the old tail, so the pull request would close the new member without carrying its
- *   commits. A member branch that moved means the member ran again after its commits were merged.
- *   Either way the composition has to be rebuilt, so refusing the hand-off is the only honest
- *   answer.
+ * - @remarks Only drift a forward merge cannot absorb counts here; see {@link compositionDrift}.
  */
 export function staleComposition(
 	manifest: IntegrationManifest,
 	target: LandTarget,
 	head: BranchHead = branchHead,
+	ancestor: Ancestry = isAncestor,
 ): Array<string> {
+	return compositionDrift(manifest, target, head, ancestor).divergent;
+}
+
+/** Whether the first commit is an ancestor of the second; injected so drift needs no repository. */
+export type Ancestry = (commit: string, descendant: string) => boolean;
+
+/** How a composition differs from its batch, split by whether merging forward can absorb it. */
+export interface CompositionDrift {
+	/** Composed sources whose branch only gained commits, with the commit each moved to. */
+	advanced: Array<{ commit: string; index: number }>;
+	/** Drift a forward merge cannot absorb; the composition has to be rebuilt. */
+	divergent: Array<string>;
+	/** Whether the batch grew a tail that carries every composed source, so it can be appended. */
+	grownTail: boolean;
+}
+
+/**
+ * - Every way a composed integration has drifted from the batch the queue now defines.
+ * - @param manifest - The composed integration manifest.
+ * - @param target - The batch as the queue manifest defines it now.
+ * - @param head - Branch-head lookup; defaults to the repository.
+ * - @param ancestor - Ancestry check; defaults to the repository.
+ * - @returns Forward moves the composition can merge, and the drift it cannot.
+ * - @remarks New commits never void a composition by themselves. A member branch that only moved
+ *   forward, or a batch whose new tail still carries every composed source, is merged on top of the
+ *   existing composition and re-reviewed for what changed. A rewritten or rewound branch, or a
+ *   member the batch dropped, cannot be merged forward: the composition has to be rebuilt.
+ */
+export function compositionDrift(
+	manifest: IntegrationManifest,
+	target: LandTarget,
+	head: BranchHead = branchHead,
+	ancestor: Ancestry = isAncestor,
+): CompositionDrift {
+	const drift: CompositionDrift = { advanced: [], divergent: [], grownTail: false };
 	if (manifest.kind !== "issues") {
-		return [];
+		return drift;
 	}
 
-	const divergent: Array<string> = [];
-	if (!manifest.sources.some((source) => source.issue === target.tail)) {
-		const composed = manifest.sources.map((source) => source.name).join(", ") || "nothing";
-		divergent.push(
-			`integration "${target.name}" was composed from ${composed}, but the batch's tail is now #${target.tail}`,
-		);
-	}
-
-	for (const source of manifest.sources) {
+	for (const [index, source] of manifest.sources.entries()) {
 		if (source.issue !== undefined && !target.issues.includes(source.issue)) {
-			divergent.push(`the batch no longer carries #${source.issue}`);
+			drift.divergent.push(`the batch no longer carries #${source.issue}`);
 			continue;
 		}
 
 		const moved = head(source.branch);
-		if (moved !== undefined && moved !== source.commit) {
-			divergent.push(
-				`${source.name} moved to ${moved.slice(0, 7)} since it was composed at ${source.commit.slice(0, 7)}`,
+		if (moved === undefined || moved === source.commit) {
+			continue;
+		}
+
+		if (ancestor(source.commit, moved)) {
+			drift.advanced.push({ commit: moved, index });
+			continue;
+		}
+
+		drift.divergent.push(
+			`${source.name} was rewritten to ${moved.slice(0, 7)} since it was composed at ${source.commit.slice(0, 7)}`,
+		);
+	}
+
+	if (!manifest.sources.some((source) => source.issue === target.tail)) {
+		const tail = head(issueBranch(target.tail));
+		if (
+			tail !== undefined &&
+			manifest.sources.length > 0 &&
+			manifest.sources.every((source) => ancestor(source.commit, tail))
+		) {
+			drift.grownTail = true;
+		} else {
+			const composed = manifest.sources.map((source) => source.name).join(", ") || "nothing";
+			drift.divergent.push(
+				`integration "${target.name}" was composed from ${composed}, but the batch's tail is now #${target.tail}`,
 			);
 		}
 	}
 
-	return divergent;
+	return drift;
+}
+
+/**
+ * - Merges forward moves into an existing composition instead of rebuilding it.
+ * - @param manifest - The composition to extend; rewritten in place and persisted.
+ * - @param target - The batch as the queue manifest defines it now.
+ * - @param drift - Output of {@link compositionDrift} with no divergence.
+ * - @remarks Each moved member is re-resolved, so its approval is checked again at the new commit.
+ *   The composition resumes from the first changed source; sources already merged are skipped, and
+ *   its review starts from the previously reviewed head.
+ */
+export function advanceComposition(
+	manifest: IntegrationManifest,
+	target: LandTarget,
+	drift: CompositionDrift,
+): void {
+	const allowUnreviewed = manifest.allowUnreviewed === true;
+	const changed: Array<number> = [];
+	for (const { index } of drift.advanced) {
+		const source = manifest.sources[index]!;
+		source.commit =
+			source.issue === undefined
+				? resolveCommit(source.branch)
+				: resolveIssueIntegrationSource(source.issue, allowUnreviewed).commit;
+		changed.push(index);
+	}
+
+	if (drift.grownTail) {
+		const tail = resolveIssueIntegrationSource(target.tail, allowUnreviewed);
+		manifest.sources.push({ ...tail, order: manifest.sources.length });
+		changed.push(manifest.sources.length - 1);
+	}
+
+	if (changed.length === 0) {
+		return;
+	}
+
+	manifest.currentSource = Math.min(...changed);
+	manifest.status = "merging";
+	delete manifest.lastError;
+	writeIntegrationManifest(manifest);
 }
 
 interface CompositionInspection {
+	/** Forward moves to merge into the kept composition, when there are any. */
+	advance: CompositionDrift | undefined;
 	/** Ways the composition has drifted from the batch; empty when the two agree. */
 	divergent: Array<string>;
 	/** Why the composition would be reset before composing, or `undefined` to keep it. */
@@ -386,31 +483,41 @@ interface CompositionInspection {
  * - @returns The divergences, and why the composition would be reset.
  * - @remarks `--recompose` rebuilds a composition that has drifted and one that never finished. A
  *   composition already ready for the human merge is rebuilt only when it has drifted, because
- *   resetting it otherwise would throw away an approved review of finished work.
+ *   resetting it otherwise would throw away an approved review of finished work. Members that only
+ *   gained commits never force a rebuild: they are merged forward into the kept composition.
  */
 function inspectComposition(
 	composed: undefined | IntegrationManifest,
 	target: LandTarget,
 	recompose: boolean,
+	driftOf: (
+		manifest: IntegrationManifest,
+		target: LandTarget,
+	) => CompositionDrift = compositionDrift,
 ): CompositionInspection {
 	if (composed === undefined) {
-		return { divergent: [], rebuild: undefined };
+		return { advance: undefined, divergent: [], rebuild: undefined };
 	}
 
-	const divergent = staleComposition(composed, target);
+	const drift = driftOf(composed, target);
+	const { divergent } = drift;
+	const advance =
+		divergent.length === 0 && (drift.advanced.length > 0 || drift.grownTail)
+			? drift
+			: undefined;
 	if (!recompose) {
-		return { divergent, rebuild: undefined };
+		return { advance, divergent, rebuild: undefined };
 	}
 
 	if (divergent.length > 0) {
-		return { divergent, rebuild: divergent.join("; ") };
+		return { advance, divergent, rebuild: divergent.join("; ") };
 	}
 
-	if (landedStatuses.has(composed.status)) {
-		return { divergent, rebuild: undefined };
+	if (advance !== undefined || landedStatuses.has(composed.status)) {
+		return { advance, divergent, rebuild: undefined };
 	}
 
-	return { divergent, rebuild: `the composition is ${composed.status}` };
+	return { advance, divergent, rebuild: `the composition is ${composed.status}` };
 }
 
 /** An already-open PR for the branch, if there is one: re-running `land` must not open a second. */
@@ -434,6 +541,11 @@ async function reportPullRequest(
 	const branch = integrationBranch(target.name);
 	const open = existingPullRequest(run, branch);
 	if (open !== undefined) {
+		// A composition that merged new member commits updates its open PR rather than opening another.
+		if (options.createPr === true) {
+			const [push] = landPrCommands(target, options.base);
+			run?.(push!.file, push!.args);
+		}
 		emitText(options, `  ✓ Pull request already open for "${target.name}": ${open}`);
 		return;
 	}
@@ -542,12 +654,17 @@ export function printQueueDivergence(name: string): void {
 		return;
 	}
 
-	const divergent = staleComposition(manifest, target);
-	if (divergent.length === 0) {
+	const drift = compositionDrift(manifest, target);
+	if (drift.divergent.length === 0) {
+		if (drift.advanced.length > 0 || drift.grownTail) {
+			console.log(
+				`Members gained commits since composition; \`pnpm sandcastle queue land --name ${name}\` merges them in.`,
+			);
+		}
 		return;
 	}
 
-	console.log(`Divergence: ${divergent.join("; ")}`);
+	console.log(`Divergence: ${drift.divergent.join("; ")}`);
 	console.log(`  Rebuild it with \`pnpm sandcastle queue land --name ${name} --recompose\`.`);
 }
 
@@ -583,10 +700,12 @@ export async function runQueueLand(options: CliOptions, deps: LandDeps = {}): Pr
 	 * checking afterwards would let that useless resume run to completion.
 	 */
 	const readIntegration = deps.integration ?? readIntegrationManifest;
+	const composed = readIntegration(target.name);
 	const inspection = inspectComposition(
-		readIntegration(target.name),
+		composed,
 		target,
 		options.landRecompose === true,
+		deps.drift,
 	);
 
 	if (inspection.divergent.length > 0 && inspection.rebuild === undefined) {
@@ -599,6 +718,8 @@ export async function runQueueLand(options: CliOptions, deps: LandDeps = {}): Pr
 		emitText(options, `  (dry run) would compose "${target.name}" from #${target.tail}`);
 		if (inspection.rebuild !== undefined) {
 			emitText(options, `  (dry run) would reset it first: ${inspection.rebuild}`);
+		} else if (inspection.advance !== undefined) {
+			emitText(options, "  (dry run) would merge the members' new commits into it first");
 		}
 
 		for (const command of landPrCommands(target, options.base)) {
@@ -611,6 +732,12 @@ export async function runQueueLand(options: CliOptions, deps: LandDeps = {}): Pr
 	if (inspection.rebuild !== undefined) {
 		(deps.reset ?? resetIntegration)(target.name);
 		emitText(options, `  ↺ Recomposing "${target.name}": ${inspection.rebuild}`);
+	} else if (composed !== undefined && inspection.advance !== undefined) {
+		(deps.advance ?? advanceComposition)(composed, target, inspection.advance);
+		emitText(
+			options,
+			`  ↻ Merging new member commits into "${target.name}"; review covers only what changed`,
+		);
 	}
 
 	const compose = deps.compose ?? composeLandTarget;

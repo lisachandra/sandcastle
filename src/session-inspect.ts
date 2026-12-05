@@ -33,9 +33,7 @@ export function inspectSession(reference: string, offset = 0, limit = 100): unkn
 				continue;
 			}
 			const group = readGroup(file.slice(0, -5));
-			if (
-				group?.plan?.issues.some((member) => member.issue === reference.replace(/^#/, ""))
-			) {
+			if (group?.selection?.issues.includes(reference.replace(/^#/, ""))) {
 				groupScopes.add(`${group.id}.session`);
 			}
 		}

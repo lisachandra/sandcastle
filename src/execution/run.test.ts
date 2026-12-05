@@ -19,6 +19,7 @@ import {
 	registerTestHooks,
 	uniqueIssue,
 } from "../test-helpers.js";
+import { worktreePlanPath } from "../evaluate.js";
 import { checkpointGroup, type GroupLedger, groupLedgerPath, readGroup } from "./ledger.js";
 import { runGroupedBatch } from "./run.js";
 
@@ -129,6 +130,9 @@ function stage() {
 	let currentHead = head;
 	let crash = false;
 	let appended = false;
+	let skipPlans = false;
+	const staged: Array<string> = [];
+	const committed: Array<string> = [];
 	const directory = resolve(stateRoot, config.dir, "execution");
 	const before = new Set(existsSync(directory) ? readdirSync(directory) : []);
 	function group(): GroupLedger {
@@ -189,7 +193,15 @@ function stage() {
 		if (args[0] === "branch") {
 			return group().branch;
 		}
-		if (args[0] === "add" || args[0] === "diff") {
+		if (args[0] === "add") {
+			staged.push(...args.slice(3));
+			return "";
+		}
+		if (args[0] === "diff") {
+			return args.includes("--cached") ? staged.join("\n") : "";
+		}
+		if (args[0] === "commit") {
+			committed.push(...staged.splice(0));
 			return "";
 		}
 		if (args[0] === "rev-parse") {
@@ -209,7 +221,7 @@ function stage() {
 		if (args[0] === "update-ref") {
 			calls.push("publish refs");
 			for (const line of options!.input!.split("\n")) {
-				if (!line.startsWith("create ")) {
+				if (!line.startsWith("create ") && !line.startsWith("update ")) {
 					continue;
 				}
 
@@ -243,13 +255,7 @@ function stage() {
 		track(g);
 		return {
 			...emptyRun(),
-			output: {
-				issues: g.candidates.map((issue) => ({ issue, acceptance: "all criteria" })),
-				rationale: "shared seam",
-				boundary: "candidate frontier",
-				plan: "ordered slices",
-				verification: "targeted and final checks",
-			},
+			output: { issues: [...g.candidates], boundary: "candidate frontier" },
 		};
 	}) as unknown as typeof io.run;
 	const implemented: Array<string> = [];
@@ -257,14 +263,21 @@ function stage() {
 		const g = group();
 		track(g);
 		const cwd = worktreePathForBranch(g.branch);
+		if (attempt.name?.startsWith("design")) {
+			for (const member of g.selection!.issues.slice(0, skipPlans ? -1 : undefined)) {
+				const plan = worktreePlanPath(cwd, member);
+				mkdirSync(dirname(plan), { recursive: true });
+				writeFileSync(plan, `# Plan for #${member}\n\n## 1. Scope\n`);
+			}
+		}
 		if (attempt.name?.startsWith("implement")) {
-			for (const member of g.plan!.issues) {
-				if (readGroup(g.id)!.checkpoints[member.issue]?.implement) {
+			for (const member of g.selection!.issues) {
+				if (readGroup(g.id)!.checkpoints[member]?.implement) {
 					continue;
 				}
 
-				implemented.push(member.issue);
-				checkpointGroup(g.id, member.issue, "implement", "targeted checks passed", cwd);
+				implemented.push(member);
+				checkpointGroup(g.id, member, "implement", "targeted checks passed", cwd);
 				if (crash) {
 					crash = false;
 					throw new Error("interrupted implementation");
@@ -272,10 +285,10 @@ function stage() {
 			}
 		}
 		if (attempt.name?.startsWith("review")) {
-			for (const member of g.plan!.issues) {
+			for (const member of g.selection!.issues) {
 				checkpointGroup(
 					g.id,
-					member.issue,
+					member,
 					"review",
 					"final checks and acceptance verified",
 					cwd,
@@ -310,6 +323,7 @@ function stage() {
 		refs,
 		rejectedAncestry,
 		calls,
+		committed,
 		implemented,
 		options,
 		group,
@@ -341,6 +355,12 @@ function stage() {
 		append: () => {
 			appended = true;
 		},
+		omitLastPlan: () => {
+			skipPlans = true;
+		},
+		restorePlans: () => {
+			skipPlans = false;
+		},
 	};
 }
 
@@ -357,10 +377,10 @@ describe("grouped batch lifecycle", () => {
 					rawMatched: "{}",
 					commits: [],
 					branch: "test",
-					cause: [{ path: ["issues", 0, "acceptance"], message: "Expected string" }],
+					cause: [{ path: ["issues", 0], message: "Expected string" }],
 				});
 			}
-			assert.match(String(options.promptArgs?.DIAGNOSTIC), /acceptance.*Expected string/);
+			assert.match(String(options.promptArgs?.DIAGNOSTIC), /issues.*Expected string/);
 			return run(options);
 		}) as typeof io.run;
 		await runGroupedBatch("group-test", doubles.order, s.options);
@@ -368,7 +388,7 @@ describe("grouped batch lifecycle", () => {
 		assert.equal(s.group().status, "published");
 	});
 
-	test.each(["missing", "acceptance object", "plan array"])(
+	test.each(["missing", "member object", "unordered"])(
 		"planner refuses %s output after three corrections without implementing",
 		async (shape) => {
 			const s = stage();
@@ -381,11 +401,10 @@ describe("grouped batch lifecycle", () => {
 				if (shape === "missing") {
 					return { ...result, output: undefined };
 				}
-				if (shape === "acceptance object") {
-					output.issues = [{ issue: s.first, acceptance: { AC1: "criterion" } }];
-				} else {
-					output.plan = ["slice one"];
-				}
+				output.issues =
+					shape === "member object"
+						? [{ issue: s.first, acceptance: "criterion" }]
+						: [s.second, s.first];
 				return result;
 			}) as typeof io.run;
 			await assert.rejects(
@@ -577,10 +596,10 @@ describe("grouped batch lifecycle", () => {
 					/Refresh every member review checkpoint/,
 				);
 				const g = s.group();
-				for (const member of g.plan!.issues) {
+				for (const member of g.selection!.issues) {
 					checkpointGroup(
 						g.id,
-						member.issue,
+						member,
 						"review",
 						"correction verified at final head",
 						worktreePathForBranch(g.branch),
@@ -595,6 +614,47 @@ describe("grouped batch lifecycle", () => {
 		assert.equal(s.group().reviewHead, "c".repeat(40));
 	});
 
+	test("a commit landing during planning keeps the valid selection", async () => {
+		const s = stage();
+		const planner = io.run;
+		let selections = 0;
+		io.run = (async (options: Parameters<typeof io.run>[0]) => {
+			if (!options.name?.startsWith("reconcile")) {
+				selections++;
+				s.commitCorrection();
+			}
+			return planner(options);
+		}) as typeof io.run;
+		await runGroupedBatch("group-test", doubles.order, s.options);
+		assert.equal(selections, 1, "a moved HEAD alone never discards the selection");
+		assert.equal(s.group().status, "published");
+	});
+
+	test("commits after review re-review only the delta and fast-forward published members", async () => {
+		const s = stage();
+		s.pushFailure();
+		s.options = { ...s.options, pushAndDelete: true };
+		await assert.rejects(
+			runGroupedBatch("group-test", doubles.order, s.options),
+			/push failed/,
+		);
+		assert.equal(s.refs.get(issueBranch(s.first)), head);
+
+		s.commitCorrection();
+		s.recoverPush();
+		await runGroupedBatch("group-test", doubles.order, s.options);
+		const phases = doubles.run.mock.calls.map(([attempt]) => attempt.name?.split(" ")[0]);
+		assert.deepEqual(phases, ["design", "implement", "review", "review"]);
+		const rereview = doubles.run.mock.calls.at(-1)![0];
+		assert.match(
+			String(rereview.promptArgs?.REVIEW_SCOPE),
+			new RegExp(`git diff ${head}\.\.HEAD`),
+		);
+		assert.equal(s.refs.get(issueBranch(s.first)), "c".repeat(40));
+		assert.equal(readState(s.second)?.group?.head, "c".repeat(40));
+		assert.equal(s.group().priorReview, undefined);
+	});
+
 	test("several issues share one setup, plan, review, and final compatibility head", async () => {
 		const s = stage();
 		assert.deepEqual(await runGroupedBatch("group-test", doubles.order, s.options), [
@@ -607,6 +667,46 @@ describe("grouped batch lifecycle", () => {
 		assert.equal(s.refs.get(issueBranch(s.second)), head);
 		assert.equal(readState(s.first)?.group?.head, head);
 		assert.equal(s.group().status, "published");
+	});
+
+	test("group design writes and commits one ordinary plan per member", async () => {
+		const s = stage();
+		await runGroupedBatch("group-test", doubles.order, s.options);
+		const g = s.group();
+		assert.equal("plan" in g, false, "the ledger records the selection, not a design");
+		assert.deepEqual(g.selection, {
+			issues: [s.first, s.second],
+			boundary: "candidate frontier",
+		});
+		for (const member of [s.first, s.second]) {
+			assert.ok(existsSync(worktreePlanPath(worktreePathForBranch(g.branch), member)));
+		}
+		assert.deepEqual(
+			s.committed,
+			[s.first, s.second].map((member) => `.sandcastle/plans/${member}.md`),
+			"one runner commit carries every member plan",
+		);
+		const design = doubles.run.mock.calls.find(([attempt]) =>
+			attempt.name?.startsWith("design"),
+		)!;
+		assert.match(String(design[0].promptArgs?.PLAN_PATHS), new RegExp(`#${s.second}: .*plans`));
+	});
+
+	test("group design that skips a member plan stops before implementation", async () => {
+		const s = stage();
+		s.omitLastPlan();
+		await assert.rejects(
+			runGroupedBatch("group-test", doubles.order, s.options),
+			new RegExp(`no plan for #${s.second}`),
+		);
+		assert.deepEqual(s.implemented, []);
+		s.restorePlans();
+		writeFileSync(
+			worktreePlanPath(worktreePathForBranch(s.group().branch), s.second),
+			"# Plan\n",
+		);
+		await runGroupedBatch("group-test", doubles.order, s.options);
+		assert.deepEqual(s.implemented, [s.first, s.second]);
 	});
 
 	test("crash resumes the ledger without repeating a checkpointed implementation slice", async () => {

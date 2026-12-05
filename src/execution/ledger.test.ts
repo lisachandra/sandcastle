@@ -11,10 +11,10 @@ import {
 	checkpointGroup,
 	type GroupLedger,
 	groupLedgerPath,
-	groupPlanSchema,
+	groupSelectionSchema,
 	readGroup,
 	runCheckpointCommand,
-	validateGroupPlan,
+	validateGroupSelection,
 	writeGroup,
 } from "./ledger.js";
 
@@ -38,16 +38,7 @@ function stage(): GroupLedger {
 		branch: `sandcastle/group-${id}`,
 		base: { ref: "main", commit: base },
 		candidates: ["1", "2"],
-		plan: {
-			issues: [
-				{ issue: "1", acceptance: "first acceptance" },
-				{ issue: "2", acceptance: "second acceptance" },
-			],
-			boundary: "Shared seam and verification",
-			rationale: "coherent",
-			plan: "implement in order",
-			verification: "required checks",
-		},
+		selection: { issues: ["1", "2"], boundary: "Shared seam and verification" },
 		phases: { design: true, implement: false, review: false },
 		checkpoints: {},
 		status: "running",
@@ -91,20 +82,17 @@ function stubGit(
 	}) as typeof io.execFileSync;
 }
 
-describe("execution group plans", () => {
-	const plan = groupPlanSchema.parse({
-		issues: [{ issue: "1", acceptance: "all criteria" }],
-		rationale: "shared work",
+describe("execution group selections", () => {
+	const plan = groupSelectionSchema.parse({
+		issues: ["1"],
 		boundary: "An independent subsystem starts at the next issue",
-		plan: "steps",
-		verification: "checks",
 	});
 
 	test("accepts a justified small prefix and refuses short boundary boilerplate", () => {
-		validateGroupPlan(plan, ["1", "2"], { target: 12, max: 20 });
+		validateGroupSelection(plan, ["1", "2"], { target: 12, max: 20 });
 		assert.throws(
 			() =>
-				validateGroupPlan({ ...plan, boundary: "small" }, ["1", "2"], {
+				validateGroupSelection({ ...plan, boundary: "small" }, ["1", "2"], {
 					target: 12,
 					max: 20,
 				}),
@@ -115,11 +103,7 @@ describe("execution group plans", () => {
 	test("rejects omitted, reordered, duplicate, empty, and over-budget members", () => {
 		for (const issues of [[], ["2"], ["1", "1"], ["1", "3"], ["1", "2", "3"]]) {
 			assert.throws(() =>
-				validateGroupPlan(
-					{ ...plan, issues: issues.map((issue) => ({ issue, acceptance: "criteria" })) },
-					["1", "2"],
-					{ target: 2, max: 2 },
-				),
+				validateGroupSelection({ ...plan, issues }, ["1", "2"], { target: 2, max: 2 }),
 			);
 		}
 	});
@@ -176,7 +160,7 @@ describe("durable group checkpoints", () => {
 		const cwd = worktreePathForBranch(group.branch);
 		assert.throws(
 			() => checkpointGroup(group.id, "2", "implement", "checks passed", cwd),
-			/planned issue order/,
+			/selected issue order/,
 		);
 		checkpointGroup(group.id, "1", "implement", "targeted tests passed", cwd);
 		checkpointGroup(group.id, "2", "implement", "targeted and final checks passed", cwd);
@@ -193,7 +177,7 @@ describe("durable group checkpoints", () => {
 		const cwd = worktreePathForBranch(group.branch);
 		assert.throws(
 			() => checkpointGroup(group.id, "3", "implement", "passed", cwd),
-			/not a planned member/,
+			/not a selected member/,
 		);
 		assert.throws(
 			() => checkpointGroup(group.id, "1", "implement", "passed", "/foreign"),

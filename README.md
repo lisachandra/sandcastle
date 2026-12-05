@@ -154,9 +154,11 @@ A wait needs no manifest entry. There are two kinds, and both come from state th
 ## Landing
 
 `land` composes the batch, then prints the `git push` and `gh pr create` commands unless you pass
-`--create-pr`. A composition that no longer matches its batch — the tail moved, a member branch moved
-after it was merged — is refused rather than shipped, because its PR would close issues it does not
-carry; `--recompose` rebuilds it from the current tail.
+`--create-pr`. New member commits are merged into the existing composition and re-reviewed as a
+delta rather than rebuilt; a member branch that only moved forward, or a new tail that carries every
+composed member, never forces a recompose. A composition its batch can no longer reach by merging
+forward — a rewritten member branch, a dropped member — is refused rather than shipped, because its PR
+would close issues it does not carry; `--recompose` rebuilds it from the current tail.
 
 ## Reclaiming worktrees
 

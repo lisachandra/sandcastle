@@ -196,7 +196,7 @@ export function selectIssueWorktrees({
 			if (batch !== undefined && batch !== group.batch) {
 				continue;
 			}
-			const members = group.plan?.issues.map((member) => member.issue) ?? [];
+			const members = group.selection?.issues ?? [];
 			const ready =
 				group.status === "published" &&
 				members.length > 0 &&
@@ -377,7 +377,7 @@ export function removeIssueWorktree(
 		) {
 			throw new Error("Group review changed; refusing cleanup");
 		}
-		const members = group.plan!.issues.map((member) => member.issue);
+		const members = group.selection!.issues;
 		if (!members.every((member) => isIssueComplete(member) && isIssueApproved(member))) {
 			throw new Error("Group member approval changed; refusing cleanup");
 		}

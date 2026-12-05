@@ -41,7 +41,7 @@ export function evaluatePhases(
 		const complete = isIssueComplete(issueNumber);
 		if (!complete) {
 			throw new Error(
-				"Grouped reviewed head moved; repair the execution group rather than starting an individual issue worktree",
+				"Grouped member's branch no longer contains its reviewed head; repair the execution group rather than starting an individual issue worktree",
 			);
 		}
 		const reason = `execution group ${groupedState.group.id} reviewed at ${groupedState.group.head}`;

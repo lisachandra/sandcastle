@@ -1,7 +1,10 @@
 # Review execution group {{GROUP}}
 
-Continue the same group conversation. Review the COMBINED diff from {{BASE_REF}} to HEAD against every issue, {{PLAN_PATH}}, and repository/closed-decision contracts. Issues:
-{{ISSUES}}
+Continue the same group conversation. Review the COMBINED diff from {{BASE_REF}} to HEAD against every issue, its plan, and repository/closed-decision contracts. Issues, in order: {{ISSUES}}
+
+Scope: {{REVIEW_SCOPE}}
+
+{{PLAN_PATHS}}
 Required skills: {{SKILLS}}
 Environment: {{SETUP_NOTE}}
 

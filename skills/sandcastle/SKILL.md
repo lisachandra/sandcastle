@@ -71,9 +71,11 @@ Two modes, one per question.
    resolution and integration review are agents — and re-running `land` resumes an unfinished
    composition rather than restarting it. By default it **prints** the `git push` and
    `gh pr create` commands; `--create-pr` runs them for you. Either way, the PR body carries one
-   `Closes #<n>` per member. A composition that no longer matches its batch — the tail moved, or a
-   member branch moved after it was merged — is refused, and the refusal names the fix:
-   `--recompose` drops that composition and rebuilds it from the batch's current tail.
+   `Closes #<n>` per member. New commits never restart a composition: a member branch that only
+   gained commits, or a new tail that carries every composed member, is merged into the existing
+   composition, and its review covers only what changed. A rewritten or rewound member branch, or a
+   member the batch dropped, is refused, and the refusal names the fix: `--recompose` drops that
+   composition and rebuilds it from the batch's current tail.
 4. **Merge it — this is the human step.** Review the PR and merge it. Every member issue closes
    with it, which is also what clears their `blocked-by` edges for later batches.
 5. **Let the queue notice.** Once the merge is an ancestor of the base branch, batches with
@@ -135,9 +137,15 @@ Two modes, one per question.
 
 `queue run --grouped` keeps large integration batches while a mandatory rolling planner selects
 internal contiguous execution groups. Target 12 is a preference; max 20 is an initial guardrail,
-not a throughput promise. One worktree, committed plan, resumable conversation, combined final review,
-and chronological log serve each group. Per-issue checkpoints survive interruption; every member
-branch receives the final reviewed corrections. Resume using the same command. Do not edit ledgers
+not a throughput promise. The planner records only the group selection (ordered members and the
+boundary that ends the group) in the execution ledger. Group design writes each member's ordinary
+per-issue plan at `.sandcastle/plans/<issue>.md`, in the single-issue format; shared work lives in the
+first member plan that needs it. One worktree, resumable conversation, combined final review, and
+chronological log serve each group. Per-issue checkpoints survive interruption; every member
+branch receives the final reviewed corrections. A new commit never restarts finished work: the
+planner keeps a valid selection when HEAD moves, and commits after a review reopen only the review,
+which starts from the previously reviewed head and examines the delta. Published member refs
+fast-forward to the newly reviewed head. Resume using the same command. Do not edit ledgers
 or create integration batches to represent execution groups.
 
 Use one resumable backend across planner/design/implement/review (`zcode` or `dirac`). Grouped mode

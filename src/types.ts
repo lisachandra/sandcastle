@@ -123,6 +123,11 @@ export interface IntegrationManifest {
 	reviewHead?: string;
 	/** Verdict the integration review gave at {@link reviewHead}; absent before one completes. */
 	reviewVerdict?: ReviewVerdict;
+	/**
+	 * The last finished review that newly merged commits invalidated. The replacement review starts
+	 * from it and examines only what changed since.
+	 */
+	priorReview?: { head: string; verdict: ReviewVerdict };
 	sources: Array<IntegrationSource>;
 	status: IntegrationStatus;
 	updatedAt: string;

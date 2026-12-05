@@ -1,7 +1,8 @@
 # Implement execution group {{GROUP}}
 
-Continue the SAME conversation/worktree from design. Read {{PLAN_PATH}} and the checkpoint ledger {{LEDGER}} before making changes. Do not repeat completed checkpointed implementation. All issues:
-{{ISSUES}}
+Continue the SAME conversation/worktree from design. Read every member plan and the checkpoint ledger {{LEDGER}} before making changes. The plans are canonical; leave them as the designer wrote them. Do not repeat completed checkpointed implementation. Issues, in order: {{ISSUES}}
+
+{{PLAN_PATHS}}
 
 Environment: {{SETUP_NOTE}}
 Required skills: {{SKILLS}}

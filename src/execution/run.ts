@@ -1,6 +1,6 @@
 /* Rolling grouped execution beneath one unchanged integration batch. */
 import { Output, StructuredOutputError } from "@ai-hero/sandcastle";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -16,6 +16,7 @@ import {
 	issueBranch,
 	resolveCommit,
 } from "../git.js";
+import { worktreePlanPath } from "../evaluate.js";
 import { formatRunStarted } from "../logging.js";
 import { InvalidReviewVerdictError, markerPath, readReviewVerdict } from "../markers.js";
 import { runPhase } from "../phase.js";
@@ -40,9 +41,10 @@ import {
 	assertGroupCheckpoints,
 	type GroupLedger,
 	groupLedgerPath,
-	groupPlanSchema,
+	groupSelectionSchema,
 	readGroup,
-	validateGroupPlan,
+	validateGroupSelection,
+	voidGroupReview,
 	writeGroup,
 } from "./ledger.js";
 
@@ -143,7 +145,7 @@ async function planGroup(
 	_options: CliOptions,
 	reloader: ConfigReloader,
 ): Promise<void> {
-	if (group.plan) {
+	if (group.selection) {
 		return;
 	}
 	note(
@@ -167,7 +169,6 @@ async function planGroup(
 	// oxlint-disable-next-line no-unreachable-loop -- The validation catch continues the bounded loop.
 	for (let attempt = 0; attempt < 3; attempt++) {
 		const sandbox = await createIssueSandbox(group.branch, undefined, group.base.commit);
-		const before = resolveCommit("HEAD", sandbox.worktreePath);
 		let output: unknown;
 		let outputError: StructuredOutputError | undefined;
 		try {
@@ -177,7 +178,7 @@ async function planGroup(
 					logPath: groupLog(group),
 					digest: false,
 					completionContext: {
-						before: "the schema-valid <plan> JSON object is supplied",
+						before: "the schema-valid <selection> JSON object is supplied",
 					},
 					marker: markerPath(`${group.id}.planner`),
 					name: `group planner ${group.id}`,
@@ -194,7 +195,10 @@ async function planGroup(
 							cwd: sandbox.worktreePath,
 							sandbox: sandboxProvider,
 							branchStrategy: { type: "head" },
-							output: Output.object({ schema: groupPlanSchema, tag: "plan" }),
+							output: Output.object({
+								schema: groupSelectionSchema,
+								tag: "selection",
+							}),
 						});
 						({ output } = result);
 						return result;
@@ -215,18 +219,19 @@ async function planGroup(
 			await sandbox.close();
 		}
 		try {
-			const replan = await reconcileChanges(group, sandbox.worktreePath, "planner", reloader);
-			if (replan || resolveCommit("HEAD", sandbox.worktreePath) !== before) {
+			// A commit landing during planning does not void a valid selection; only the agent's
+			// explicit replan does.
+			if (await reconcileChanges(group, sandbox.worktreePath, "planner", reloader)) {
 				diagnostic =
-					"Planning inputs changed; generate a fresh plan against the current worktree.";
+					"Reconciliation asked for a new selection; select again against the current worktree.";
 				continue;
 			}
 			if (outputError) {
 				throw new Error(`${outputError.message}: ${JSON.stringify(outputError.cause)}`);
 			}
-			const plan = groupPlanSchema.parse(output);
-			validateGroupPlan(plan, group.candidates, config.execution.groupSize);
-			group.plan = plan;
+			const selection = groupSelectionSchema.parse(output);
+			validateGroupSelection(selection, group.candidates, config.execution.groupSize);
+			group.selection = selection;
 			group.status = "running";
 			writeGroup(group);
 			return;
@@ -238,33 +243,31 @@ async function planGroup(
 	}
 	throw new Error(`Group planner failed validation: ${diagnostic}`);
 }
-function commitGroupPlan(group: GroupLedger, worktree: string): string {
-	// Keep committed plans outside configured state-directory junctions. Git cannot stage through them.
-	const relative = `.sandcastle-group-plans/${group.id}.md`;
-	const file = resolve(worktree, relative);
-	if (existsSync(file)) {
-		return file;
+/** Requires every member's ordinary per-issue plan and commits them in one runner-owned commit. */
+function commitMemberPlans(members: Array<string>, worktree: string): void {
+	const names = members.map((member) => `#${member}`).join(", ");
+	const missing = members.filter((member) => !existsSync(worktreePlanPath(worktree, member)));
+	if (missing.length > 0) {
+		const listed = missing.map((member) => `#${member}`).join(", ");
+		throw new Error(
+			`Group design left no plan for ${listed}; write each at ${worktreePlanPath(worktree, "<issue>")} and resume.`,
+		);
 	}
-	mkdirSync(dirname(file), { recursive: true });
-	writeFileSync(
-		file,
-		`# Execution group ${group.id}\n\n${JSON.stringify(group.plan, null, 2)}\n`,
-	);
-	git(["add", "-f", "--", relative], worktree);
-	if (git(["diff", "--cached", "--name-only", "--", relative], worktree) !== "") {
+	const plans = members.map((member) => `${config.dir}/plans/${member}.md`);
+	git(["add", "-f", "--", ...plans], worktree);
+	if (git(["diff", "--cached", "--name-only", "--", ...plans], worktree) !== "") {
 		const policy = readCommitSigningPolicy(worktree);
-		const subject = `docs(sandcastle): plan execution group ${group.id}`;
-		git(["commit", ...signingArgs(policy), "-m", subject, "--", relative], worktree);
+		const subject = `docs(sandcastle): add plans for ${names}`;
+		git(["commit", ...signingArgs(policy), "-m", subject, "--", ...plans], worktree);
 		assertCommitSigned(subject, policy, worktree);
 	}
-	return file;
 }
 async function executeGroup(
 	group: GroupLedger,
 	options: CliOptions,
 	reloader: ConfigReloader,
 ): Promise<void> {
-	const members = group.plan!.issues.map((member) => member.issue);
+	const members = group.selection!.issues;
 	const order =
 		readQueueManifest().sequences.find((batch) => batch.name === group.batch)?.issues ?? [];
 	const start = order.indexOf(members[0]!);
@@ -296,9 +299,9 @@ async function executeGroup(
 		group.setupDone = true;
 		writeGroup(group);
 	}
-	const planPath = group.phases.design
-		? resolve(worktree, ".sandcastle-group-plans", `${group.id}.md`)
-		: commitGroupPlan(group, worktree);
+	const planPaths = members.map(
+		(member) => `- #${member}: ${worktreePlanPath(worktree, member)}`,
+	);
 	const checkpointCommand = `${JSON.stringify(process.execPath)} ${JSON.stringify(resolve(dirname(fileURLToPath(import.meta.url)), "../main.js"))} group-checkpoint --group ${group.id}`;
 	try {
 		for (const phase of ["design", "implement", "review"] as const) {
@@ -308,10 +311,9 @@ async function executeGroup(
 			if (phase === "review" && group.phases.review && reviewNeedsRerun(group, worktree)) {
 				note(
 					group,
-					"Review verdict is missing or the blocked tree changed; reviewing again.",
+					"Review verdict is missing or the blocked tree changed; reviewing what changed.",
 				);
-				group.phases.review = false;
-				delete group.reviewHead;
+				voidGroupReview(group);
 				group.status = "running";
 			}
 			if (group.phases[phase]) {
@@ -339,8 +341,10 @@ async function executeGroup(
 					promptArgs: {
 						GROUP: group.id,
 						BATCH: group.batch,
-						ISSUES: JSON.stringify(group.plan),
-						PLAN_PATH: planPath,
+						ISSUES: members.map((member) => `#${member}`).join(", "),
+						BOUNDARY: group.selection!.boundary,
+						PLAN_PATHS: planPaths.join("\n"),
+						REVIEW_SCOPE: reviewScope(group, worktree),
 						BASE_REF: group.base.commit,
 						CHECKPOINT: checkpointCommand,
 						LEDGER: groupLedgerPath(group.id),
@@ -363,6 +367,10 @@ async function executeGroup(
 			if (phase === "review" && verdict === undefined) {
 				throw new InvalidReviewVerdictError(`review group ${group.id}`);
 			}
+			// Plans are committed before reconciliation so they never read as uncommitted dirt.
+			if (phase === "design") {
+				commitMemberPlans(members, worktree);
+			}
 			/*
 			 * A blocked review owes no member checkpoints, so its reconciliation must not demand them:
 			 * the distinct context keeps the final-HEAD checkpoint assertion for approvals only.
@@ -383,6 +391,7 @@ async function executeGroup(
 			if (phase === "review") {
 				group.reviewVerdict = verdict;
 				group.reviewHead = resolveCommit("HEAD", worktree);
+				delete group.priorReview;
 				if (verdict === "APPROVED") {
 					group.status = "reviewed";
 				}
@@ -412,7 +421,6 @@ async function reconcileChanges(
 ): Promise<boolean> {
 	let diagnostic = "";
 	let replan = false;
-	const initialHead = resolveCommit("HEAD", worktree);
 	while (!cancellation.requested()) {
 		const before = worktreeChanges(worktree);
 		if (!before && diagnostic === "") {
@@ -455,7 +463,7 @@ async function reconcileChanges(
 							},
 						),
 						DIAGNOSTIC: diagnostic,
-						MEMBERS: JSON.stringify(group.plan?.issues ?? []),
+						MEMBERS: JSON.stringify(group.selection?.issues ?? []),
 						CHECKPOINT: `${JSON.stringify(process.execPath)} ${JSON.stringify(resolve(dirname(fileURLToPath(import.meta.url)), "../main.js"))} group-checkpoint --group ${group.id}`,
 					},
 					run: async (options) => {
@@ -510,11 +518,7 @@ async function reconcileChanges(
 				}
 			}
 			writeGroup(group);
-			return (
-				replan ||
-				((context === "planner" || context === "publication") &&
-					initialHead !== resolveCommit("HEAD", worktree))
-			);
+			return replan;
 		} catch (err) {
 			if (
 				!(err instanceof StructuredOutputError) &&
@@ -553,6 +557,24 @@ function reviewNeedsRerun(group: GroupLedger, worktree: string): boolean {
 	);
 }
 
+/**
+ * What the group review has to examine. After a finished review was invalidated by later commits,
+ * only those commits are new: the reviewer starts from them instead of the whole combined diff.
+ */
+function reviewScope(group: GroupLedger, worktree: string): string {
+	const prior = group.priorReview;
+	if (!prior || !isAncestor(prior.head, "HEAD", worktree)) {
+		return "This is the first review of this tree: review the whole combined diff.";
+	}
+	const verdict = `A previous review gave ${prior.verdict} at ${prior.head}; only the commits since are new.`;
+	const diff = `git diff ${prior.head}..HEAD`;
+	return (
+		`${verdict} Start from \`${diff}\`, check what those commits touch and how they interact ` +
+		"with the rest, and reuse that review's evidence for everything they leave unchanged. " +
+		"Do not re-review the whole group from scratch."
+	);
+}
+
 function assertApproved(group: GroupLedger): void {
 	if (group.reviewVerdict !== "APPROVED") {
 		throw new Error(
@@ -562,13 +584,13 @@ function assertApproved(group: GroupLedger): void {
 }
 export async function publishGroup(group: GroupLedger, options: CliOptions): Promise<void> {
 	const worktree = worktreePathForBranch(group.branch);
-	if (
+	const replan =
 		existsSync(worktree) &&
-		(await reconcileChanges(group, worktree, "publication", reloaderFor(options)))
-	) {
-		group.phases.review = false;
-		delete group.reviewHead;
-		delete group.reviewVerdict;
+		(await reconcileChanges(group, worktree, "publication", reloaderFor(options)));
+	// Commits after review only re-open the review, and only for what they changed.
+	if (replan || branchTip(group.branch)?.commit !== group.reviewHead) {
+		note(group, "Group head moved after review; reviewing the new commits before publishing.");
+		voidGroupReview(group);
 		group.status = "running";
 		writeGroup(group);
 		await executeGroup(group, options, reloaderFor(options));
@@ -578,23 +600,32 @@ export async function publishGroup(group: GroupLedger, options: CliOptions): Pro
 	if (head !== group.reviewHead) {
 		throw new Error("Group head changed after review");
 	}
-	const members = group.plan!.issues.map((member) => member.issue);
+	const members = group.selection!.issues;
 	const retained = existsSync(worktree) ? worktreeChanges(worktree) : undefined;
-	// Preflight every ref before creating any: never rewrite a legacy member's work.
+	/*
+	 * Preflight every ref before creating any: never rewrite a legacy member's work. A ref this group
+	 * already published fast-forwards to the newly reviewed head instead of refusing it.
+	 */
+	const commands: Array<string> = [];
 	for (const member of members) {
+		const ref = `refs/heads/${issueBranch(member)}`;
 		const previous = branchTip(issueBranch(member));
-		if (previous && previous.commit !== head) {
-			throw new Error(`Refusing to overwrite existing branch for #${member}`);
+		if (!previous?.local) {
+			if (previous && previous.commit !== head) {
+				throw new Error(`Refusing to overwrite existing branch for #${member}`);
+			}
+			commands.push(`create ${ref} ${head}`);
+		} else if (previous.commit !== head) {
+			if (readState(member)?.group?.id !== group.id || !isAncestor(previous.commit, head)) {
+				throw new Error(`Refusing to overwrite existing branch for #${member}`);
+			}
+			commands.push(`update ${ref} ${head} ${previous.commit}`);
 		}
 	}
-	const missing = members.filter((member) => !branchTip(issueBranch(member))?.local);
-	const commands = missing
-		.map((member) => `create refs/heads/${issueBranch(member)} ${head}`)
-		.join("\n");
-	if (missing.length > 0) {
+	if (commands.length > 0) {
 		io.execFileSync("git", ["update-ref", "--stdin"], {
 			cwd: repoRoot,
-			input: `start\n${commands}\nprepare\ncommit\n`,
+			input: `start\n${commands.join("\n")}\nprepare\ncommit\n`,
 			encoding: "utf8",
 		});
 	}
@@ -789,7 +820,7 @@ export async function runGroupedBatch(
 			};
 			writeGroup(group);
 		}
-		if (group.plan && group.plan.issues[0]?.issue !== next) {
+		if (group.selection && group.selection.issues[0] !== next) {
 			throw new Error("Active execution group is not the pending batch prefix");
 		}
 		if (group.base.commit !== resolveCommit(base)) {
@@ -797,7 +828,10 @@ export async function runGroupedBatch(
 		}
 		try {
 			await planGroup(group, options, reloader);
-			if (group.plan!.issues.length > (remaining ?? Number.MAX_SAFE_INTEGER) - dispatched) {
+			if (
+				group.selection!.issues.length >
+				(remaining ?? Number.MAX_SAFE_INTEGER) - dispatched
+			) {
 				throw new Error("Active group exceeds remaining issue budget");
 			}
 			if (
@@ -807,7 +841,7 @@ export async function runGroupedBatch(
 				await executeGroup(group, options, reloader);
 			}
 			await publishGroup(group, options);
-			const members = group.plan!.issues.map((member) => member.issue);
+			const members = group.selection!.issues;
 			processed.push(...members);
 			dispatched += members.length;
 			base = issueBranch(members.at(-1)!);
