@@ -10,6 +10,7 @@ import { cancellation } from "../cancel.js";
 import type { CliOptions } from "../cli.js";
 import {
 	branchTip,
+	dirtyPaths,
 	ensureLocalBranch,
 	git,
 	isAncestor,
@@ -601,7 +602,6 @@ export async function publishGroup(group: GroupLedger, options: CliOptions): Pro
 		throw new Error("Group head changed after review");
 	}
 	const members = group.selection!.issues;
-	const retained = existsSync(worktree) ? worktreeChanges(worktree) : undefined;
 	/*
 	 * Preflight every ref before creating any: never rewrite a legacy member's work. A ref this group
 	 * already published fast-forwards to the newly reviewed head instead of refusing it.
@@ -678,10 +678,18 @@ export async function publishGroup(group: GroupLedger, options: CliOptions): Pro
 				(branch) => `${branch}:refs/heads/${branch}`,
 			),
 		]);
-		if (retained || (existsSync(worktree) && worktreeChanges(worktree))) {
+		/*
+		 * "May this be deleted" is not "is this spotless": the branches are already pushed, so only
+		 * tracked work can be lost. `dirtyPaths` is the predicate `queue clean` and the per-member
+		 * reclaim also use, and its `--untracked-files=no` status call is what makes setup-generated
+		 * submodule content harmless — `pnpm setup` writes a lockfile inside a submodule the
+		 * superproject still records at an unchanged commit, which full status reports as dirt that
+		 * no branch can carry. Retaining for that stranded every such group as cleanup-pending.
+		 */
+		if (existsSync(worktree) && dirtyPaths(worktree).length > 0) {
 			note(
 				group,
-				"All group/member branches pushed; retaining worktree with agent-assessed uncommitted changes. Cleanup remains pending.",
+				"All group/member branches pushed; retaining worktree with uncommitted tracked changes. Cleanup remains pending.",
 			);
 			return;
 		}

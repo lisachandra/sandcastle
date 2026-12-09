@@ -127,6 +127,7 @@ function stage() {
 	const rejectedAncestry = new Set<string>();
 	let pushFails = false;
 	let dirty = false;
+	let submoduleDirt = false;
 	let currentHead = head;
 	let crash = false;
 	let appended = false;
@@ -175,7 +176,17 @@ function stage() {
 			throw new Error("missing ref");
 		}
 		if (args[0] === "status") {
-			return dirty ? " M source.ts" : "";
+			if (dirty) {
+				return " M source.ts";
+			}
+			/*
+			 * Setup-generated submodule content, which is the one case the two status forms disagree
+			 * about: full status reports ` M submodules/nexus-sync`, while the tracked-only form git
+			 * uses for cleanup correctly stays quiet, because the recorded pointer never moved.
+			 */
+			return submoduleDirt && !args.includes("--untracked-files=no")
+				? " M submodules/nexus-sync"
+				: "";
 		}
 		if (args[0] === "config") {
 			return "false";
@@ -241,15 +252,17 @@ function stage() {
 	}) as typeof io.execFileSync;
 	io.run = (async (options: Parameters<typeof io.run>[0]) => {
 		if (options.name?.startsWith("reconcile")) {
-			return {
-				...emptyRun(),
-				output: {
-					paths: dirty
-						? [{ path: "source.ts", reason: "Unrelated retained operator change" }]
-						: [],
-					replan: false,
-				},
-			};
+			/*
+			 * Assess exactly what the stub reports as dirty. `worktreeChanges` sees the submodule dirt
+			 * too, so a submodule-only tree still owes one assessed path — the real reconciler is told
+			 * about it and approves it as setup-generated state.
+			 */
+			const paths = dirty
+				? [{ path: "source.ts", reason: "Unrelated retained operator change" }]
+				: submoduleDirt
+					? [{ path: "submodules/nexus-sync", reason: "Setup-generated lockfile" }]
+					: [];
+			return { ...emptyRun(), output: { paths, replan: false } };
 		}
 		const g = group();
 		track(g);
@@ -344,6 +357,9 @@ function stage() {
 		},
 		makeClean: () => {
 			dirty = false;
+		},
+		makeSubmoduleDirty: () => {
+			submoduleDirt = true;
 		},
 		commitCorrection: () => {
 			currentHead = "c".repeat(40);
@@ -520,6 +536,30 @@ describe("grouped batch lifecycle", () => {
 			assert.equal(doubles.run.mock.calls.length, 0);
 		},
 	);
+
+	test("setup-generated submodule content does not strand a published worktree", async () => {
+		/*
+		 * `pnpm setup` writes a lockfile inside a submodule the superproject records at an unchanged
+		 * commit. Full status reports that as dirt, but no branch can carry it, so retaining on it
+		 * left every such group published with `cleanupPending` forever and a checkout nothing would
+		 * ever remove. Only tracked work is worth keeping.
+		 */
+		const s = stage();
+		const run = doubles.run.getMockImplementation()!;
+		doubles.run.mockImplementation(async (attempt) => {
+			const result = await run(attempt);
+			if (attempt.name?.startsWith("design")) {
+				s.makeSubmoduleDirty();
+			}
+			return result;
+		});
+		s.options = { ...s.options, pushAndDelete: true };
+		await runGroupedBatch("group-test", doubles.order, s.options);
+		assert.equal(s.refs.size, 2);
+		assert.equal(s.group().status, "cleaned");
+		assert.equal(s.group().cleanupPending, false);
+		assert.equal(doubles.remove.mock.calls.length, 1, "the shared worktree is reclaimed once");
+	});
 
 	test("agent-approved dirty phase output continues and publishes without deleting retained work", async () => {
 		const s = stage();
