@@ -124,6 +124,7 @@ function stage() {
 	doubles.order = [first, second];
 	const refs = new Map<string, string>();
 	const calls: Array<string> = [];
+	const pushes: Array<Array<string>> = [];
 	const rejectedAncestry = new Set<string>();
 	let pushFails = false;
 	let dirty = false;
@@ -243,6 +244,7 @@ function stage() {
 		}
 		if (args[0] === "push") {
 			calls.push("push");
+			pushes.push([...args]);
 			if (pushFails) {
 				throw new Error("push failed");
 			}
@@ -336,6 +338,7 @@ function stage() {
 		refs,
 		rejectedAncestry,
 		calls,
+		pushes,
 		committed,
 		implemented,
 		options,
@@ -760,6 +763,30 @@ describe("grouped batch lifecycle", () => {
 		await runGroupedBatch("group-test", doubles.order, s.options);
 		assert.deepEqual(s.implemented, [s.first, s.second]);
 		assert.equal(doubles.setup.mock.calls.length, 1);
+	});
+
+	test("backs up every grouped ref from the exact reviewed commit without running push hooks", async () => {
+		const s = stage();
+		s.options = { ...s.options, pushAndDelete: true };
+
+		await runGroupedBatch("group-test", doubles.order, s.options);
+
+		assert.deepEqual(s.pushes, [
+			[
+				"push",
+				"--atomic",
+				"--no-verify",
+				"origin",
+				`${head}:refs/heads/${s.group().branch}`,
+				`${head}:refs/heads/${issueBranch(s.first)}`,
+				`${head}:refs/heads/${issueBranch(s.second)}`,
+			],
+		]);
+		assert.equal(
+			s.pushes[0]?.some((arg) => arg.startsWith("--force")),
+			false,
+		);
+		assert.equal(s.group().status, "cleaned");
 	});
 
 	test("failed atomic push retains worktree and resumes publication before cleanup", async () => {

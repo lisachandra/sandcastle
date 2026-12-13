@@ -4,8 +4,11 @@ import { join } from "node:path";
 import { afterEach, describe, test } from "vitest";
 
 import type { CliOptions } from "../cli.js";
+import { type GroupLedger, groupLedgerPath, writeGroup } from "../execution/ledger.js";
+import { issueBranch } from "../git.js";
 import { worktreePathForBranch, worktreesDir } from "../runtime.js";
-import { gitStub, registerTestHooks } from "../test-helpers.js";
+import { writeState } from "../state.js";
+import { cleanupIssueArtifacts, gitStub, registerTestHooks, uniqueIssue } from "../test-helpers.js";
 import {
 	type CleanSelections,
 	removeIssueWorktree,
@@ -19,10 +22,18 @@ registerTestHooks();
 
 /** Fixture directories this file creates inside the runner's real worktrees root. */
 const createdDirs: Array<string> = [];
+const createdIssues: Array<string> = [];
+const createdGroups: Array<string> = [];
 
 afterEach(() => {
 	for (const dir of createdDirs.splice(0)) {
 		rmSync(dir, { force: true, recursive: true });
+	}
+	for (const issueNumber of createdIssues.splice(0)) {
+		cleanupIssueArtifacts(issueNumber);
+	}
+	for (const group of createdGroups.splice(0)) {
+		rmSync(groupLedgerPath(group), { force: true });
 	}
 });
 
@@ -348,5 +359,101 @@ describe("queue clean --push-and-delete", () => {
 			false,
 			"no push without the flag",
 		);
+	});
+
+	test("group cleanup backs up only the exact reviewed commit before removal", () => {
+		const calls: Array<Array<string>> = [];
+		const head = "b".repeat(40);
+		const first = uniqueIssue();
+		const second = uniqueIssue();
+		createdIssues.push(first, second);
+		const id = `clean-test-${first}`;
+		createdGroups.push(id);
+		const branch = `sandcastle/group-${id}`;
+		const path = join(worktreesDir, id);
+		mkdirSync(path, { recursive: true });
+		writeFileSync(join(path, ".git"), `gitdir: ${join(path, "..", "reg", id)}\n`, "utf-8");
+		createdDirs.push(path);
+		const group: GroupLedger = {
+			version: 1,
+			id,
+			batch: "clean-test",
+			branch,
+			base: { ref: "main", commit: "a".repeat(40) },
+			selection: { issues: [first, second], boundary: "Both members share cleanup scope." },
+			candidates: [first, second],
+			phases: { design: true, implement: true, review: true },
+			checkpoints: Object.fromEntries(
+				[first, second].map((issueNumber) => [
+					issueNumber,
+					{
+						implement: { commit: head, evidence: "implemented", at: "now" },
+						review: { commit: head, evidence: "reviewed", at: "now" },
+					},
+				]),
+			),
+			status: "published",
+			reviewHead: head,
+			reviewVerdict: "APPROVED",
+			cleanupPending: true,
+			setupDone: true,
+			createdAt: "now",
+			updatedAt: "now",
+		};
+		writeGroup(group);
+		for (const issueNumber of [first, second]) {
+			writeState({
+				issue: issueNumber,
+				branch: issueBranch(issueNumber),
+				base: group.base,
+				model: "test",
+				effort: "high",
+				group: { id, batch: group.batch, head, worktree: path },
+				phases: {
+					design: { status: "done", timestamp: "now" },
+					implement: { status: "done", timestamp: "now", extra: { commits: [head] } },
+					review: { status: "done", timestamp: "now", extra: { verdict: "APPROVED" } },
+				},
+			});
+		}
+		gitStub({
+			file: (args) => {
+				calls.push([...args]);
+				if (args[0] === "rev-parse") {
+					return head;
+				}
+				if (args[0] === "show-ref" || args[0] === "merge-base") {
+					return "";
+				}
+				if (args[0] === "status") {
+					return "";
+				}
+				if (args[0] === "push" || args[0] === "worktree") {
+					return "";
+				}
+			},
+		});
+
+		removeIssueWorktree(
+			{ dryRun: false } as CliOptions,
+			{ batch: group.batch, issue: first, path, reason: "review APPROVED", group },
+			{ ...off, pushAndDelete: true },
+		);
+
+		assert.deepEqual(
+			calls.find((args) => args[0] === "push"),
+			[
+				"push",
+				"--atomic",
+				"--no-verify",
+				"origin",
+				`${head}:refs/heads/${branch}`,
+				`${head}:refs/heads/${issueBranch(first)}`,
+				`${head}:refs/heads/${issueBranch(second)}`,
+			],
+		);
+		const push = calls.findIndex((args) => args[0] === "push");
+		const remove = calls.findIndex((args) => args[0] === "worktree" && args[1] === "remove");
+		assert.ok(push < remove);
 	});
 });

@@ -26,6 +26,7 @@ import { skillsForPrompt } from "../prompts/skills.js";
 import { fetchLiveQueueState } from "../queue/live.js";
 import { readQueueManifest } from "../queue/manifest.js";
 import { ConfigReloader, launchSelection, watchStep } from "../reload.js";
+import { publishReviewedBackup } from "../reviewedBackup.js";
 import { config, io, logsDir, repoRoot, stateRoot, worktreePathForBranch } from "../runtime.js";
 import { processSequentialIssue } from "../sequential.js";
 import { assertCommitSigned, readCommitSigningPolicy, signingArgs } from "../signing.js";
@@ -670,14 +671,7 @@ export async function publishGroup(group: GroupLedger, options: CliOptions): Pro
 	group.status = "published";
 	writeGroup(group);
 	if (group.cleanupPending) {
-		git([
-			"push",
-			"--atomic",
-			"origin",
-			...[group.branch, ...members.map(issueBranch)].map(
-				(branch) => `${branch}:refs/heads/${branch}`,
-			),
-		]);
+		publishReviewedBackup(head, group.branch, members);
 		/*
 		 * "May this be deleted" is not "is this spotless": the branches are already pushed, so only
 		 * tracked work can be lost. `dirtyPaths` is the predicate `queue clean` and the per-member

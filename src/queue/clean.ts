@@ -35,6 +35,7 @@ import {
 } from "../git.js";
 import { integrationWorktreePath, readIntegrationManifest } from "../integration/manifest.js";
 import { resetIntegration } from "../integration/orchestrator.js";
+import { publishReviewedBackup } from "../reviewedBackup.js";
 import { config, integrationsDir, worktreePathForBranch } from "../runtime.js";
 import { isIssueApproved, isIssueComplete } from "../state.js";
 import { pruneWorktreeRegistrations, pushThenRemoveWorktree, removeWorktree } from "../worktree.js";
@@ -91,7 +92,7 @@ export interface CleanSelections {
 	landed: boolean;
 	/** Sweep worktree registrations whose worktree directory is already gone. */
 	pruneGit: boolean;
-	/** Push each selected issue branch to `origin` before its worktree is removed. */
+	/** Back up each selected branch to `origin` before its worktree is removed. */
 	pushAndDelete: boolean;
 	reset: boolean;
 	stale: boolean;
@@ -370,11 +371,11 @@ export function removeIssueWorktree(
 
 	if (candidate.group) {
 		const group = readGroup(candidate.group.id);
-		if (
-			!group ||
-			group.status !== "published" ||
-			assertGroupCheckpoints(group, "review") !== group.reviewHead
-		) {
+		if (!group || group.status !== "published") {
+			throw new Error("Group review changed; refusing cleanup");
+		}
+		const reviewedHead = assertGroupCheckpoints(group, "review");
+		if (reviewedHead !== group.reviewHead) {
 			throw new Error("Group review changed; refusing cleanup");
 		}
 		const members = group.selection!.issues;
@@ -382,7 +383,7 @@ export function removeIssueWorktree(
 			throw new Error("Group member approval changed; refusing cleanup");
 		}
 		if (selections.pushAndDelete) {
-			git(["push", "--atomic", "origin", group.branch, ...members.map(issueBranch)]);
+			publishReviewedBackup(reviewedHead, group.branch, members);
 		}
 		removeWorktree(candidate.path, { force: true });
 		group.cleanupPending = false;
@@ -477,7 +478,7 @@ export function runQueueClean(options: CliOptions): void {
 		if (selections.pushAndDelete) {
 			emitText(
 				options,
-				"  (--push-and-delete: each issue branch is pushed to origin before its worktree goes)",
+				"  (--push-and-delete: managed refs are backed up to origin before their worktree goes)",
 			);
 		}
 
