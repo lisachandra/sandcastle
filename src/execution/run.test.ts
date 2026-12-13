@@ -130,6 +130,7 @@ function stage() {
 	let dirty = false;
 	let submoduleDirt = false;
 	let currentHead = head;
+	let mainHead = base;
 	let crash = false;
 	let appended = false;
 	let skipPlans = false;
@@ -222,7 +223,7 @@ function stage() {
 				return currentHead;
 			}
 			if (ref === "main") {
-				return base;
+				return mainHead;
 			}
 			const value = refs.get(ref.replace("refs/heads/", ""));
 			if (value) {
@@ -370,6 +371,9 @@ function stage() {
 		},
 		interrupt: () => {
 			crash = true;
+		},
+		advanceMain: (commit: string) => {
+			mainHead = commit;
 		},
 		append: () => {
 			appended = true;
@@ -764,6 +768,32 @@ describe("grouped batch lifecycle", () => {
 		assert.deepEqual(s.implemented, [s.first, s.second]);
 		assert.equal(doubles.setup.mock.calls.length, 1);
 	});
+
+	test.each(["advanced", "rewritten"])(
+		"an interrupted group resumes on its pinned base only when main was %s",
+		async (scenario) => {
+			const s = stage();
+			s.interrupt();
+			await assert.rejects(
+				runGroupedBatch("group-test", doubles.order, s.options),
+				/interrupted/,
+			);
+			const moved = "d".repeat(40);
+			s.advanceMain(moved);
+			if (scenario === "rewritten") {
+				s.rejectedAncestry.add(`${base}:${moved}`);
+				await assert.rejects(
+					runGroupedBatch("group-test", doubles.order, s.options),
+					/base was rewritten/,
+				);
+				assert.deepEqual(s.implemented, [s.first]);
+				return;
+			}
+			await runGroupedBatch("group-test", doubles.order, s.options);
+			assert.deepEqual(s.implemented, [s.first, s.second]);
+			assert.equal(s.group().base.commit, base);
+		},
+	);
 
 	test("backs up every grouped ref from the exact reviewed commit without running push hooks", async () => {
 		const s = stage();

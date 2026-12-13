@@ -825,9 +825,14 @@ export async function runGroupedBatch(
 		if (group.selection && group.selection.issues[0] !== next) {
 			throw new Error("Active execution group is not the pending batch prefix");
 		}
-		if (group.base.commit !== resolveCommit(base)) {
-			throw new Error("Active group base changed; refusing to rebase unfinished work");
+		const current = resolveCommit(base);
+		if (
+			group.base.commit !== current &&
+			(group.base.ref !== base || !isAncestor(group.base.commit, current))
+		) {
+			throw new Error("Active group base was rewritten; refusing to rebase unfinished work");
 		}
+		// An advanced base keeps the pinned commit; landing merges the newer base forward.
 		try {
 			await planGroup(group, options, reloader);
 			if (
