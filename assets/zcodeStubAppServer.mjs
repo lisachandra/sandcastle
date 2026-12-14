@@ -10,7 +10,8 @@
  * Mirrors the shape of paseo's zcode-provider stub.
  */
 
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { createInterface } from "node:readline";
 
 let nextId = 0;
@@ -43,6 +44,24 @@ const runtimeHeadersAccountType = process.env.STUB_RUNTIME_HEADERS_ACCOUNT_TYPE 
 const reasoningOnly = process.env.STUB_REASONING_ONLY === "1";
 const reasoningIntervalMs = Number.parseInt(process.env.STUB_REASONING_INTERVAL_MS ?? "250", 10);
 const reasoningDurationMs = Number.parseInt(process.env.STUB_REASONING_DURATION_MS ?? "8000", 10);
+/*
+ * Completion-marker probe: optionally write the runner's marker file before a
+ * turn completes, so a test can prove the wrapper stops rather than sending a
+ * continuation. Empty means "leave the marker missing", which is the behavior
+ * the continuation path exists for.
+ */
+const markerFile = process.env.STUB_MARKER_FILE ?? "";
+const markerContent = process.env.STUB_MARKER_CONTENT ?? "";
+
+/** Write the configured marker, if any, as the turn is about to complete. */
+function writeMarkerIfConfigured() {
+	if (markerFile === "") {
+		return;
+	}
+
+	mkdirSync(dirname(markerFile), { recursive: true });
+	writeFileSync(markerFile, markerContent, "utf-8");
+}
 /*
  * The persisted session a resume lands on: its own model and thought level,
  * distinct from anything the wrapper was started with. A resume restores
@@ -304,6 +323,7 @@ rl.on("line", async (line) => {
 				await delay(reasoningIntervalMs);
 			}
 
+			writeMarkerIfConfigured();
 			emit(
 				"turn.completed",
 				{
@@ -423,6 +443,7 @@ rl.on("line", async (line) => {
 			return;
 		}
 
+		writeMarkerIfConfigured();
 		emit(
 			"turn.completed",
 			{

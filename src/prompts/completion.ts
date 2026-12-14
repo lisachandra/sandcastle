@@ -32,13 +32,35 @@ function reminderLines(context: CompletionContext): Array<string> {
 
 	return [
 		context.verdict === true
-			? "COMPLETION REMINDER: Your previous attempt ended without a valid verdict marker (exactly APPROVED or BLOCKED)."
-			: "COMPLETION REMINDER: Your previous attempt ended without the required completion marker.",
+			? "COMPLETION REMINDER: Your previous turn ended without a valid verdict marker (exactly APPROVED or BLOCKED)."
+			: "COMPLETION REMINDER: Your previous turn ended without the required completion marker.",
 		"Check whether every requirement of this phase is finished. If so, create the marker now.",
 		"Otherwise finish only the remaining work first. Do not repeat completed work, post duplicate",
 		"reports, or claim unfinished checks passed. Required structured output and review evidence",
 		"must still be supplied; the marker does not replace them.",
 		"",
+		"Ending a turn is not a pause: this run sends no background notification, so nothing wakes",
+		"you when a command finishes. If anything is still running, poll it with further tool calls",
+		"in this turn until it exits. Do not end the turn with work still pending.",
+		"",
+	];
+}
+
+/**
+ * The one-turn contract shared by every marker-backed phase.
+ *
+ * A phase is one session driven by one prompt, and ending the turn has no notification to resume
+ * it. Models routinely start long verification detached and then end the turn waiting for a
+ * notification a headless run never delivers — the failure that turned a twenty-minute test battery
+ * into an hour of missing-marker retries. The completion block is rendered into every phase prompt,
+ * so the warning belongs here rather than copied into each prompt file.
+ */
+function singleTurnLines(): Array<string> {
+	return [
+		"This phase is one continuous turn: no notification arrives when a background command",
+		"finishes, and ending your turn is not a pause — it ends the attempt. If a command runs",
+		"longer than one call allows, start it detached and keep polling it with further calls in",
+		"this same turn until it exits. Never end the turn with work still pending.",
 	];
 }
 
@@ -72,6 +94,8 @@ export function completionRules(path: string, context: CompletionContext = {}): 
 			"That file comes last: any process you spawned has already exited, nothing is still",
 			"running behind it, and your final response carries the summary — no completion token,",
 			"no marker path.",
+			"",
+			...singleTurnLines(),
 		].join("\n");
 	}
 
@@ -86,6 +110,8 @@ export function completionRules(path: string, context: CompletionContext = {}): 
 		"That file is how the runner knows the phase is done, so it comes last: any process you",
 		"spawned has already exited, nothing is still running behind it, and your final response",
 		"carries the summary — no completion token, no marker path.",
+		"",
+		...singleTurnLines(),
 	].join("\n");
 }
 

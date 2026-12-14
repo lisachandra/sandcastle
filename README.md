@@ -232,12 +232,20 @@ The zcode backend runs through `assets/zcodeWrapper.mjs`, which honors these var
 the repository's `.sandcastle/.env`, which the runner loads at startup (`src/runtime.ts`) and which
 also feeds the agent process env; a value already exported by the shell is not replaced.
 
-| Variable                             | Default  | Meaning                                                                                                                                                    |
-| ------------------------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ZCODE_SANDCASTLE_DISABLE_SUBAGENTS` | unset    | `1` denies the `Agent`/`Task` tools on the session and every turn, so a phase cannot spawn subagents. Without it the agent keeps the usual subagent tools. |
-| `ZCODE_SANDCASTLE_HEARTBEAT_MS`      | `120000` | Keep-alive cadence while the model streams (min 100). Prevents upstream's 600s idle watchdog from killing long thinking phases.                            |
-| `ZCODE_SANDCASTLE_BIN`               | unset    | Overrides binary resolution (`zcode` on `PATH`, then the desktop app's bundled CLI).                                                                       |
-| `ZCODE_MODEL_RETRY_MAX_RETRIES`      | `100000` | Injected unless preset; a flaky provider then retries far past zcode's 10-attempt default.                                                                 |
+| Variable                                        | Default  | Meaning                                                                                                                                                    |
+| ----------------------------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ZCODE_SANDCASTLE_DISABLE_SUBAGENTS`            | unset    | `1` denies the `Agent`/`Task` tools on the session and every turn, so a phase cannot spawn subagents. Without it the agent keeps the usual subagent tools. |
+| `ZCODE_SANDCASTLE_HEARTBEAT_MS`                 | `120000` | Keep-alive cadence while the model streams (min 100). Prevents upstream's 600s idle watchdog from killing long thinking phases.                            |
+| `ZCODE_SANDCASTLE_MAX_COMPLETION_CONTINUATIONS` | `8`      | Extra turns sent in the same session when a clean turn ends without the completion marker; `0` restores one turn per phase.                                |
+| `ZCODE_SANDCASTLE_BIN`                          | unset    | Overrides binary resolution (`zcode` on `PATH`, then the desktop app's bundled CLI).                                                                       |
+| `ZCODE_MODEL_RETRY_MAX_RETRIES`                 | `100000` | Injected unless preset; a flaky provider then retries far past zcode's 10-attempt default.                                                                 |
+
+A headless phase has no host to deliver background-command notifications, so ending a turn while
+something is still running used to fail the phase with a missing marker. When the runner supplied a
+marker and the turn ended cleanly without it, the wrapper now sends a focused follow-up in the same
+session — background notifications never arrive, poll detached work before ending — until the marker
+exists or the continuation cap is reached. The runner's own same-session reminder still runs after
+that, so this only shortens the loop; it never marks a phase complete.
 
 When the opt-out is active the wrapper logs `denying subagent tools (Agent, Task) ...` — a run log
 without that line did not have it. Built-in fallback alone is not enough, because the app-server

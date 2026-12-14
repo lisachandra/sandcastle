@@ -43,6 +43,17 @@
  * turn.completed response becomes the single `result` event. Unknown lines
  * (non-JSON, stderr noise) are ignored by the provider's parser.
  *
+ * Completion continuation: a headless run has no host to wake it, so a turn
+ * that ends without the runner's completion marker is a dead end — the runner
+ * fails the attempt, resumes the conversation, and pays for the same context
+ * again. When SANDCASTLE_MARKER_COMPLETED names a marker that is still absent
+ * after a clean turn, the wrapper keeps the session and sends one focused
+ * follow-up saying that background notifications never arrive and that
+ * detached work must be polled before the turn ends. Capped by
+ * ZCODE_SANDCASTLE_MAX_COMPLETION_CONTINUATIONS (default 8, 0 disables). A
+ * marker that exists — valid verdict or not — ends the loop; judging verdict
+ * content stays with the marker layer.
+ *
  * Keep-alive heartbeats: upstream's idle watchdog (600s default) is reset by
  * any stdout line, so the wrapper emits {type:"keep-alive"} while the model
  * streams. The heartbeat is re-armed ONLY by stdout-producing events —
@@ -128,6 +139,26 @@ const HEARTBEAT_INTERVAL_MS = (() => {
 	}
 
 	return DEFAULT_HEARTBEAT_INTERVAL_MS;
+})();
+
+/*
+ * Extra turns sent when a clean turn ends without the completion marker.
+ *
+ * The wrapper is the only thing that can keep a headless phase alive: nothing
+ * resumes the model when a background command finishes, so ending a turn is
+ * final unless this process sends another. Each continuation is a full model
+ * turn, and the runner's phase budget is the outer bound; 0 restores the old
+ * one-turn behavior. A non-integer or negative value falls back to the default.
+ */
+const DEFAULT_MAX_COMPLETION_CONTINUATIONS = 8;
+const MAX_COMPLETION_CONTINUATIONS = (() => {
+	const preset = Number.parseInt(
+		process.env.ZCODE_SANDCASTLE_MAX_COMPLETION_CONTINUATIONS ?? "",
+		10,
+	);
+	return Number.isInteger(preset) && preset >= 0
+		? preset
+		: DEFAULT_MAX_COMPLETION_CONTINUATIONS;
 })();
 
 /*
@@ -1094,14 +1125,22 @@ function buildSourceHeaders() {
 }
 
 let finished = false;
-let turnError;
 let resolveTurn;
-const turnSettledPromise = new Promise((resolve) => {
-	resolveTurn = (error) => {
-		turnError = error;
-		resolve(error);
-	};
-});
+
+/**
+ * Arms the signal for the next turn. Every send gets its own promise, because
+ * the wrapper sends more than one turn when a clean turn leaves the completion
+ * marker missing — a single shared promise would make the second send resolve
+ * before its turn had run.
+ */
+function beginTurn() {
+	return new Promise((resolve) => {
+		resolveTurn = (error) => {
+			resolveTurn = undefined;
+			resolve(error);
+		};
+	});
+}
 
 /** Resolves the pending turn exactly once; later terminal events are ignored. */
 function settleTurn(error) {
@@ -1791,33 +1830,86 @@ if (args.resumeSession !== "") {
 	await applyResumedSelection(sessionId, created);
 }
 
-markActivity();
-try {
-	await request(
-		"session/send",
-		{
-			content: prompt,
-			sessionId,
-			/*
-			 * The turn-level copy. `session/send`'s toolDenylist is what the turn
-			 * reads when it filters the tool list, so the deny holds even if a
-			 * session-level deny were dropped — and it is re-sent every phase, which
-			 * is what keeps a resumed session denied.
-			 */
-			...(SUBAGENTS_DISABLED ? { toolDenylist: SUBAGENT_TOOL_DENYLIST } : {}),
-		},
-		30_000,
+/*
+ * One phase is one session, but not necessarily one turn. A model that starts
+ * a long verification detached and then ends its turn is waiting for a
+ * notification this process can never deliver, so the runner's only recovery
+ * today is failing the phase and resuming the whole conversation. Continuing
+ * here keeps the same history and gives the model a turn in which the
+ * verification has finished.
+ */
+const marker = (process.env.SANDCASTLE_MARKER_COMPLETED ?? "").replaceAll("\\", "/");
+
+/** The focused follow-up sent after a clean turn that left the marker missing. */
+function completionContinuation(continuation, max, markerPath) {
+	return [
+		`Your previous turn ended without creating the completion marker (${markerPath}).`,
+		"Ending a turn ends this run: no background notification will arrive when a command",
+		"finishes — there is no interactive host here to deliver one. If a command you started",
+		"is still running, poll it now with further tool calls in this turn until it exits.",
+		"Then finish any remaining work and write the marker exactly as the Completion section",
+		"of the original prompt instructs. Do not end the turn while work is still pending.",
+		`(automatic continuation ${continuation} of ${max})`,
+	].join("\n");
+}
+
+for (let turn = 1; ; turn += 1) {
+	const settled = beginTurn();
+	markActivity();
+	try {
+		await request(
+			"session/send",
+			{
+				content:
+					turn === 1
+						? prompt
+						: completionContinuation(turn - 1, MAX_COMPLETION_CONTINUATIONS, marker),
+				sessionId,
+				/*
+				 * The turn-level copy. `session/send`'s toolDenylist is what the turn
+				 * reads when it filters the tool list, so the deny holds even if a
+				 * session-level deny were dropped — and it is re-sent every phase, which
+				 * is what keeps a resumed session denied.
+				 */
+				...(SUBAGENTS_DISABLED ? { toolDenylist: SUBAGENT_TOOL_DENYLIST } : {}),
+			},
+			30_000,
+		);
+	} catch (err) {
+		await shutdown(sessionId);
+		await fail(`session/send failed: ${err.message}`);
+	}
+
+	const turnError = await settled;
+	if (turnError !== undefined) {
+		await shutdown(sessionId);
+		await fail(turnError.message);
+	}
+
+	/*
+	 * Existence alone is the stop condition: a review marker with the wrong
+	 * verdict is the marker layer's failure to report, not something another
+	 * turn would repair reliably, and judging the content here would duplicate
+	 * that contract in a second place.
+	 */
+	if (marker === "" || existsSync(marker)) {
+		break;
+	}
+
+	if (turn > MAX_COMPLETION_CONTINUATIONS) {
+		emitNote(
+			`completion marker still missing after ${turn} turn(s); ending the run ` +
+				`(${marker})`,
+		);
+		break;
+	}
+
+	emitNote(
+		`completion marker missing after turn ${turn}; continuing the session ` +
+			`(${turn} of ${MAX_COMPLETION_CONTINUATIONS} continuation(s) allowed)`,
 	);
-} catch (err) {
-	await shutdown(sessionId);
-	await fail(`session/send failed: ${err.message}`);
 }
 
-await turnSettledPromise;
 await shutdown(sessionId);
-
-if (turnError !== undefined) {
-	await fail(turnError.message);
-}
 
 process.exit(0);

@@ -189,6 +189,27 @@ describe("zcode wrapper (stub app-server)", () => {
 			}
 		}
 
+		/*
+		 * Completion-continuation knobs must not leak in from the developer's own
+		 * shell: only the tests below that opt in set a marker, and every other
+		 * wrapper test expects exactly one turn.
+		 */
+		for (const key of [
+			"SANDCASTLE_MARKER_COMPLETED",
+			"STUB_MARKER_FILE",
+			"ZCODE_SANDCASTLE_MAX_COMPLETION_CONTINUATIONS",
+		]) {
+			if (stubOptions.env?.[key] !== undefined) {
+				continue;
+			}
+
+			for (const existing of Object.keys(env)) {
+				if (existing.toUpperCase() === key) {
+					delete env[existing];
+				}
+			}
+		}
+
 		if (stubOptions.failTurn === true) {
 			env.STUB_FAIL_TURN = "1";
 		}
@@ -270,6 +291,72 @@ describe("zcode wrapper (stub app-server)", () => {
 		assert.match(stdout, /"inputTokens":10/);
 		// Session id surfaces for the provider to ignore but logs to keep.
 		assert.match(stdout, /"type":"session_id"/);
+	});
+
+	test("continues the session when a clean turn ends without the completion marker", () => {
+		/*
+		 * The failure this pins: a model starts a long verification detached,
+		 * ends its turn waiting for a notification a headless wrapper can never
+		 * deliver, and the runner fails the phase with
+		 * MissingCompletionMarkerError — ten times over in one review. The
+		 * wrapper now sends a focused follow-up inside the same session instead.
+		 */
+		const dir = tempDir();
+		const marker = join(dir, "phase.completed");
+		const { seen, status, stderr } = runWrapper("Do the thing", {
+			env: {
+				SANDCASTLE_MARKER_COMPLETED: marker,
+				ZCODE_SANDCASTLE_MAX_COMPLETION_CONTINUATIONS: "1",
+			},
+		});
+		assert.equal(status, 0, `wrapper failed: ${stderr}`);
+
+		const sends = seen.filter((frame) => frame.method === "session/send");
+		assert.equal(sends.length, 2, `expected two turns, saw ${sends.length}`);
+		assert.match(stderr, /completion marker missing after turn 1/);
+
+		const contents = sends.map(
+			(frame) => (frame.params as { content?: string })?.content ?? "",
+		);
+		assert.equal(contents[0], "Do the thing");
+		assert.match(contents[1] ?? "", /without creating the completion marker/);
+		assert.match(contents[1] ?? "", /no background notification will arrive/);
+		// A continuation is the same conversation, not a new session.
+		const sessionIds = sends.map(
+			(frame) => (frame.params as { sessionId?: string })?.sessionId,
+		);
+		assert.equal(sessionIds[0], sessionIds[1]);
+	});
+
+	test("stops after one turn when the turn writes the completion marker", () => {
+		const dir = tempDir();
+		const marker = join(dir, "phase.completed");
+		const { seen, status, stderr } = runWrapper("Do the thing", {
+			env: {
+				SANDCASTLE_MARKER_COMPLETED: marker,
+				STUB_MARKER_FILE: marker,
+				ZCODE_SANDCASTLE_MAX_COMPLETION_CONTINUATIONS: "3",
+			},
+		});
+		assert.equal(status, 0, `wrapper failed: ${stderr}`);
+
+		const sends = seen.filter((frame) => frame.method === "session/send");
+		assert.equal(sends.length, 1, `expected one turn, saw ${sends.length}`);
+		assert.ok(existsSync(marker));
+	});
+
+	test("ZCODE_SANDCASTLE_MAX_COMPLETION_CONTINUATIONS=0 keeps one turn", () => {
+		const dir = tempDir();
+		const { seen, status, stderr } = runWrapper("Do the thing", {
+			env: {
+				SANDCASTLE_MARKER_COMPLETED: join(dir, "phase.completed"),
+				ZCODE_SANDCASTLE_MAX_COMPLETION_CONTINUATIONS: "0",
+			},
+		});
+		assert.equal(status, 0, `wrapper failed: ${stderr}`);
+
+		const sends = seen.filter((frame) => frame.method === "session/send");
+		assert.equal(sends.length, 1, `expected one turn, saw ${sends.length}`);
 	});
 
 	test("without the gate, no session request carries a tool denylist", () => {
