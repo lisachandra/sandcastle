@@ -40,17 +40,6 @@ const contentTypes: Record<string, string> = {
 	".woff2": "font/woff2",
 };
 
-/**
- * - Builds the complete live queue view every queue command renders.
- * - @param context - Optional state sources; defaults to the production binder.
- * - @returns The manifest read live through `gh`, gates evaluated, and chain drift folded into the view.
- * - @remarks The page asks for the same view `queue list` prints, so a batch cannot read READY in one
- *   rendering and GATED in the other.
- */
-export function liveQueueView(context?: QueueContext): QueueView {
-	return loadQueueState(context).view;
-}
-
 export interface QueueServeOptions {
 	/** State sources for the default view builder; tests pass a fake context. */
 	context?: QueueContext;
@@ -101,9 +90,10 @@ export function openBrowser(url: string): void {
  * - @param url - The page to open.
  * - @param platform - Host platform; defaults to `process.platform`.
  * - @returns The launcher command and arguments.
- * - @remarks On Windows `cmd /c start` re-parses the URL, so the shared {@link cmdQuote} wraps it
- *   as one word; the empty title argument stays in position 2 so `start` does not consume the URL
- *   as its window title.
+ * - @remarks On Windows `cmd /c start` re-parses the URL, so the shared {@link cmdQuote} wraps it as
+ *   one word; the empty title argument stays in position 2 so `start` does not consume the URL as
+ *   its window title.
+ *
  * @internal
  */
 export function browserLauncher(

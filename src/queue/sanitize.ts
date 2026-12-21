@@ -10,7 +10,9 @@
 import type { QueueSequenceView, QueueView } from "./render.js";
 
 /** C0 except LF (newlines stay structural), plus DEL and C1 8-bit controls. */
-const controlCharacters = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/gu;
+function isControlCharacter(code: number): boolean {
+	return (code < 32 && code !== 10) || (code >= 127 && code <= 159);
+}
 
 /**
  * - Removes terminal control characters from display text while preserving newlines.
@@ -18,7 +20,15 @@ const controlCharacters = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/gu;
  * - @returns `text` without C0 controls (except LF), DEL, or C1 controls.
  */
 export function stripControlCharacters(text: string): string {
-	return text.replace(controlCharacters, "");
+	let cleaned = "";
+	for (const character of text) {
+		const code = character.codePointAt(0) ?? 0;
+		if (!isControlCharacter(code)) {
+			cleaned += character;
+		}
+	}
+
+	return cleaned;
 }
 
 /**

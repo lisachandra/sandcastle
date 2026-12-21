@@ -15,8 +15,14 @@ import { stripControlCharacters } from "./sanitize.js";
 
 registerTestHooks();
 
-const controlCharacters = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/u;
 const hostile = "\u001b[31m\u009b\u007f\t\r";
+
+function hasControlCharacter(text: string): boolean {
+	return [...text].some((character) => {
+		const code = character.codePointAt(0) ?? 0;
+		return (code < 32 && code !== 10) || (code >= 127 && code <= 159);
+	});
+}
 
 function issue(number: string, overrides: Partial<LiveIssue> = {}): LiveIssue {
 	return {
@@ -68,7 +74,7 @@ function stringsIn(value: unknown): Array<string> {
 function assertNoControls(value: unknown, label: string): void {
 	for (const text of stringsIn(value)) {
 		assert.equal(
-			controlCharacters.test(text),
+			hasControlCharacter(text),
 			false,
 			`${label} carried a control character in ${JSON.stringify(text)}`,
 		);

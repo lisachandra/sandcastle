@@ -5,6 +5,7 @@ import { describe, test } from "vitest";
 import { parseArgs } from "../cli.js";
 import { config, io } from "../runtime.js";
 import { registerTestHooks, tmpRoot } from "../test-helpers.js";
+import { createQueueContext, type QueueContext } from "./context.js";
 import {
 	compositionDrift,
 	landPrBody,
@@ -22,6 +23,13 @@ import {
 } from "./manifest.js";
 
 registerTestHooks();
+
+function hasControlCharacter(text: string): boolean {
+	return [...text].some((character) => {
+		const code = character.codePointAt(0) ?? 0;
+		return (code < 32 && code !== 10) || (code >= 127 && code <= 159);
+	});
+}
 
 function manifest(overrides: Partial<QueueManifest> = {}): QueueManifest {
 	return {
@@ -96,6 +104,14 @@ function stageQueue(queue: QueueManifest = manifest()): void {
 
 		throw new Error(`unexpected execFileSync: ${command} ${argv.join(" ")}`);
 	}) as typeof io.execFileSync;
+}
+
+/** Production context over staged queue state, with the test's collaborator overrides. */
+function contextFor(
+	options: ReturnType<typeof parseArgs>,
+	overrides: Partial<QueueContext> = {},
+): QueueContext {
+	return { ...createQueueContext(options), ...overrides };
 }
 
 /** Runs a landing while capturing the lines it reports. */
@@ -198,8 +214,8 @@ describe("queue landing", () => {
 		const title = landPrTitle(target);
 		const body = landPrBody(target);
 		const lines = body.split("\n");
-		assert.doesNotMatch(title, /[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/u);
-		assert.doesNotMatch(body, /[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/u);
+		assert.equal(hasControlCharacter(title), false);
+		assert.equal(hasControlCharacter(body), false);
 		assert.ok(lines.includes("> one [31mrun"), lines.join("\n"));
 		assert.ok(lines.includes("> 382 second"), lines.join("\n"));
 		assert.match(body, /Members in run order: #382 shell \[31mrole, #383/u);
@@ -209,7 +225,10 @@ describe("queue landing", () => {
 		);
 
 		const commands = landPrCommands(target, "main");
-		assert.doesNotMatch(commands.map((command) => command.line).join("\n"), /[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/u);
+		assert.equal(
+			hasControlCharacter(commands.map((command) => command.line).join("\n")),
+			false,
+		);
 	});
 
 	test("closes every member from the body, and says what each member did", () => {
@@ -284,22 +303,27 @@ describe("queue landing", () => {
 		const advanced: Array<string> = [];
 
 		const output = await capture(async () => {
-			await runQueueLand(parseArgs(["queue", "land", "--name", "ui-wiring-work"]), {
-				advance: (composed) => {
-					advanced.push(composed.name);
-				},
-				compose: () => Promise.resolve(),
-				drift: () => ({
-					advanced: [{ commit: "c0ffee7", index: 0 }],
-					divergent: [],
-					grownTail: false,
+			const options = parseArgs(["queue", "land", "--name", "ui-wiring-work"]);
+			await runQueueLand(
+				options,
+				contextFor(options, {
+					advanceIntegration: (composed) => {
+						advanced.push(composed.name);
+					},
+					composeLand: () => Promise.resolve(),
+					compositionDrift: () => ({
+						advanced: [{ commit: "c0ffee7", index: 0 }],
+						divergent: [],
+						grownTail: false,
+					}),
+					readIntegration: () =>
+						composition("ready-for-human-merge", [tailMember], "def5678"),
+					resetIntegration: (name: string) => {
+						resets.push(name);
+					},
+					runCommand: () => "",
 				}),
-				integration: () => composition("ready-for-human-merge", [tailMember], "def5678"),
-				reset: (name: string) => {
-					resets.push(name);
-				},
-				run: () => "",
-			});
+			);
 		});
 
 		assert.deepEqual(resets, [], "new commits must not throw the composition away");
@@ -348,16 +372,18 @@ describe("queue landing", () => {
 	test("authorized publication drafts before push and preserves runner-owned issue closures", async () => {
 		stageQueue();
 		const calls: Array<string> = [];
+		const options = parseArgs(["queue", "land", "--name", "ui-wiring-work", "--create-pr"]);
 		await runQueueLand(
-			parseArgs(["queue", "land", "--name", "ui-wiring-work", "--create-pr"]),
-			{
-				compose: async () => {},
-				integration: () => composition("ready-for-human-merge", [tailMember], "def5678"),
-				draft: async () => {
+			options,
+			contextFor(options, {
+				composeLand: async () => {},
+				readIntegration: () =>
+					composition("ready-for-human-merge", [tailMember], "def5678"),
+				draftLand: async () => {
 					calls.push("draft");
 					return "## Summary\nSkill-backed draft";
 				},
-				run: (file, args) => {
+				runCommand: (file, args) => {
 					if (args[0] === "pr" && args[1] === "view") {
 						return "";
 					}
@@ -370,7 +396,7 @@ describe("queue landing", () => {
 					}
 					return "";
 				},
-			},
+			}),
 		);
 		assert.deepEqual(calls, ["draft", "git", "gh"]);
 	});
@@ -404,14 +430,18 @@ describe("queue landing", () => {
 		stageQueue();
 		let composed = false;
 
+		const options = parseArgs(["queue", "land", "--name", "ui-wiring-work"]);
 		await assert.rejects(
-			runQueueLand(parseArgs(["queue", "land", "--name", "ui-wiring-work"]), {
-				compose: () => {
-					composed = true;
-					return Promise.resolve();
-				},
-				integration: () => composition("aborted", [staleMember]),
-			}),
+			runQueueLand(
+				options,
+				contextFor(options, {
+					composeLand: () => {
+						composed = true;
+						return Promise.resolve();
+					},
+					readIntegration: () => composition("aborted", [staleMember]),
+				}),
+			),
 			/Rebuild it with `pnpm sandcastle queue land --name ui-wiring-work --recompose`/u,
 		);
 		assert.equal(composed, false, "a stale composition must not be resumed before it is reset");
@@ -423,22 +453,23 @@ describe("queue landing", () => {
 		let composed = false;
 
 		const output = await capture(async () => {
+			const options = parseArgs(["queue", "land", "--name", "ui-wiring-work", "--recompose"]);
 			await runQueueLand(
-				parseArgs(["queue", "land", "--name", "ui-wiring-work", "--recompose"]),
-				{
-					compose: () => {
+				options,
+				contextFor(options, {
+					composeLand: () => {
 						composed = true;
 						return Promise.resolve();
 					},
-					integration: () =>
+					readIntegration: () =>
 						composed
 							? composition("ready-for-human-merge", [tailMember], "def5678")
 							: composition("aborted", [staleMember]),
-					reset: (name: string) => {
+					resetIntegration: (name: string) => {
 						resets.push(name);
 					},
-					run: () => "",
-				},
+					runCommand: () => "",
+				}),
 			);
 		});
 
@@ -454,22 +485,23 @@ describe("queue landing", () => {
 		let composed = false;
 
 		await capture(async () => {
+			const options = parseArgs(["queue", "land", "--name", "ui-wiring-work", "--recompose"]);
 			await runQueueLand(
-				parseArgs(["queue", "land", "--name", "ui-wiring-work", "--recompose"]),
-				{
-					compose: () => {
+				options,
+				contextFor(options, {
+					composeLand: () => {
 						composed = true;
 						return Promise.resolve();
 					},
-					integration: () =>
+					readIntegration: () =>
 						composed
 							? composition("ready-for-human-merge", [tailMember], "def5678")
 							: composition("blocked", [tailMember]),
-					reset: (name: string) => {
+					resetIntegration: (name: string) => {
 						resets.push(name);
 					},
-					run: () => "",
-				},
+					runCommand: () => "",
+				}),
 			);
 		});
 
@@ -482,17 +514,18 @@ describe("queue landing", () => {
 		const resets: Array<string> = [];
 
 		const output = await capture(async () => {
+			const options = parseArgs(["queue", "land", "--name", "ui-wiring-work", "--recompose"]);
 			await runQueueLand(
-				parseArgs(["queue", "land", "--name", "ui-wiring-work", "--recompose"]),
-				{
-					compose: () => Promise.resolve(),
-					integration: () =>
+				options,
+				contextFor(options, {
+					composeLand: () => Promise.resolve(),
+					readIntegration: () =>
 						composition("ready-for-human-merge", [tailMember], "def5678"),
-					reset: (name: string) => {
+					resetIntegration: (name: string) => {
 						resets.push(name);
 					},
-					run: () => "",
-				},
+					runCommand: () => "",
+				}),
 			);
 		});
 
@@ -552,10 +585,9 @@ describe("queue landing", () => {
 			throw new Error(`unexpected execFileSync: ${command} ${argv.join(" ")}`);
 		}) as typeof io.execFileSync;
 		try {
+			const options = parseArgs(["queue", "land", "--name", "ui-wiring-work", "--finish"]);
 			const output = captureSync(() => {
-				runQueueLand(parseArgs(["queue", "land", "--name", "ui-wiring-work", "--finish"]), {
-					run: () => "",
-				});
+				runQueueLand(options, contextFor(options, { runCommand: () => "" }));
 			});
 
 			assert.match(output, /Landed "ui-wiring-work"/u);

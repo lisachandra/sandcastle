@@ -22,19 +22,12 @@ import {
 	resolveIssueIntegrationSource,
 	writeIntegrationManifest,
 } from "../integration/manifest.js";
-import {
-	resetIntegration,
-	resumeIntegration,
-	runNewIntegration,
-} from "../integration/orchestrator.js";
-import { io, repoRoot } from "../runtime.js";
+import { resumeIntegration, runNewIntegration } from "../integration/orchestrator.js";
 import type { IntegrationManifest } from "../types.js";
-import { loadQueueState } from "./context.js";
+import { loadQueueState, type QueueContext } from "./context.js";
 import { type QueueManifest, readQueueManifest } from "./manifest.js";
 import { clearAfterReferences, deleteSequence, removeIssue } from "./mutations.js";
 import { emitText } from "./output.js";
-import { draftLandPr } from "./pr-draft.js";
-import { transactQueueManifest } from "./persist.js";
 import { sanitizeRoleValues, stripControlCharacters } from "./sanitize.js";
 
 /** Integration statuses where the branch is composed and the only work left is the human merge. */
@@ -217,28 +210,7 @@ export function landPrCommands(
 	];
 }
 
-/** Injectable seams: agent composition, the integration manifest, the reset, and the shell. */
-export interface LandDeps {
-	draft?: (options: CliOptions, target: LandTarget) => Promise<string>;
-	compose?: (options: CliOptions, target: LandTarget) => Promise<void>;
-	integration?: (name: string) => undefined | IntegrationManifest;
-	reset?: (name: string) => void;
-	advance?: (manifest: IntegrationManifest, target: LandTarget, drift: CompositionDrift) => void;
-	drift?: (manifest: IntegrationManifest, target: LandTarget) => CompositionDrift;
-	run?: (file: string, args: Array<string>) => string;
-}
-
-function defaultRun(file: string, args: Array<string>): string {
-	return io
-		.execFileSync(file, args, {
-			cwd: repoRoot,
-			encoding: "utf-8",
-			stdio: ["pipe", "pipe", "pipe"],
-		})
-		.toString()
-		.trim();
-}
-
+/** Reads a branch's head commit; injected so this check needs no repository. */
 /**
  * - Composes (or resumes) a batch's integration with the conflict resolver and integration review.
  * - @param options - Parsed CLI options: model, effort, agent backend, steps, base, setup flags.
@@ -522,9 +494,9 @@ function inspectComposition(
 }
 
 /** An already-open PR for the branch, if there is one: re-running `land` must not open a second. */
-function existingPullRequest(run: LandDeps["run"], branch: string): string | undefined {
+function existingPullRequest(run: QueueContext["runCommand"], branch: string): string | undefined {
 	try {
-		const url = run?.("gh", ["pr", "view", branch, "--json", "url", "--jq", ".url"]) ?? "";
+		const url = run("gh", ["pr", "view", branch, "--json", "url", "--jq", ".url"]) ?? "";
 		return url === "" || url === "null" ? undefined : url;
 	} catch {
 		// No PR, no remote, or no `gh`: all mean "nothing to report yet".
@@ -536,24 +508,22 @@ function existingPullRequest(run: LandDeps["run"], branch: string): string | und
 async function reportPullRequest(
 	options: CliOptions,
 	target: LandTarget,
-	run: LandDeps["run"],
-	draft: NonNullable<LandDeps["draft"]>,
+	context: QueueContext,
 ): Promise<void> {
 	const branch = integrationBranch(target.name);
-	const open = existingPullRequest(run, branch);
+	const open = existingPullRequest(context.runCommand, branch);
 	if (open !== undefined) {
 		// A composition that merged new member commits updates its open PR rather than opening another.
 		if (options.createPr === true) {
 			const [push] = landPrCommands(target, options.base);
-			run?.(push!.file, push!.args);
+			context.runCommand(push!.file, push!.args);
 		}
-		emitText(options, `  ✓ Pull request already open for "${target.name}": ${open}`);
+		context.output.line(`  ✓ Pull request already open for "${target.name}": ${open}`);
 		return;
 	}
 
 	if (options.createPr !== true) {
-		emitText(
-			options,
+		context.output.line(
 			[
 				"",
 				"  Compose ready. Open the pull request yourself — sandcastle never merges:",
@@ -570,38 +540,37 @@ async function reportPullRequest(
 		return;
 	}
 
-	const url = existingPullRequest(run, branch);
+	const url = existingPullRequest(context.runCommand, branch);
 	const urlSuffix = url === undefined ? "" : `: ${url}`;
-	const body = await draft(options, target);
+	const body = await context.draftLand(options, target);
 	for (const command of landPrCommands(target, options.base, body)) {
-		run?.(command.file, command.args);
+		context.runCommand(command.file, command.args);
 	}
 
-	emitText(options, `  ✓ Opened the pull request for "${target.name}"${urlSuffix}`);
+	context.output.line(`  ✓ Opened the pull request for "${target.name}"${urlSuffix}`);
 }
 
 /**
  * - Removes a landed batch and clears every gate waiting on it.
  * - @param options - Parsed CLI options; `--dry-run` reports without writing.
  * - @param target - The batch whose members have closed on GitHub.
- * - @param run - Shell seam, unused here but kept so a caller passes one dependency set.
+ * - @param context - The injected state and transaction collaborators.
  * - @remarks Faithful to the lifecycle: GitHub closed the members through the PR's `Closes` lines, so
  *   this is the step that takes them out of the manifest and removes the now-meaningless `after`
  *   references. While members are still open nothing is written — a batch is not landed until it
  *   is.
  */
-export function finishLand(options: CliOptions, target: LandTarget, run: LandDeps["run"]): void {
-	void run;
-	const { live } = loadQueueState();
+export function finishLand(options: CliOptions, target: LandTarget, context: QueueContext): void {
+	const { live } = loadQueueState(context);
 	const open = target.issues.filter((issue) => live.issues.get(issue)?.state !== "CLOSED");
 	const openList = open.map((issue) => `#${issue}`).join(", ");
 	if (open.length > 0) {
-		emitText(options, `  ⏳ "${target.name}" is not landed yet; still open: ${openList}`);
+		context.output.line(`  ⏳ "${target.name}" is not landed yet; still open: ${openList}`);
 		return;
 	}
 
 	const landed = target.issues.filter((issue) => live.issues.get(issue)?.found === true);
-	transactQueueManifest(options, (manifest) => {
+	context.transact(options, (manifest) => {
 		let next: QueueManifest = manifest;
 		for (const issue of landed) {
 			try {
@@ -668,7 +637,7 @@ export function printQueueDivergence(name: string): void {
 /**
  * - Runs `queue land`: compose, then print (or open) the batch's pull request.
  * - @param options - Parsed CLI options; `--name` selects the batch.
- * - @param deps - Composition, integration-manifest, reset, and shell seams for tests.
+ * - @param context - The injected state, composition, drafting, and shell collaborators.
  * - @remarks Nothing in this path merges to the base branch. Landing is the human's act; the next
  *   `queue run` sees the batch's `after` gate open once the merge commit is an ancestor of base.
  *   `--recompose` drops a composition that has drifted from its batch or never finished, then
@@ -676,7 +645,7 @@ export function printQueueDivergence(name: string): void {
  *
  * @rejects {Error} When `--name` is missing, the batch is unknown or empty, or composition fails.
  */
-export async function runQueueLand(options: CliOptions, deps: LandDeps = {}): Promise<void> {
+export async function runQueueLand(options: CliOptions, context: QueueContext): Promise<void> {
 	const name = options.integrationName;
 	if (name === undefined || name === "") {
 		throw new Error(
@@ -684,11 +653,10 @@ export async function runQueueLand(options: CliOptions, deps: LandDeps = {}): Pr
 		);
 	}
 
-	const { manifest } = loadQueueState();
+	const { manifest } = loadQueueState(context);
 	const target = resolveLandTarget(manifest, name);
-	const run = deps.run ?? defaultRun;
 	if (options.landFinish === true) {
-		finishLand(options, target, run);
+		finishLand(options, target, context);
 		return;
 	}
 
@@ -697,13 +665,12 @@ export async function runQueueLand(options: CliOptions, deps: LandDeps = {}): Pr
 	 * records, so a composition that no longer matches its batch has to be dropped first, and
 	 * checking afterwards would let that useless resume run to completion.
 	 */
-	const readIntegration = deps.integration ?? readIntegrationManifest;
-	const composed = readIntegration(target.name);
+	const composed = context.readIntegration(target.name);
 	const inspection = inspectComposition(
 		composed,
 		target,
 		options.landRecompose === true,
-		deps.drift,
+		context.compositionDrift,
 	);
 
 	if (inspection.divergent.length > 0 && inspection.rebuild === undefined) {
@@ -713,40 +680,38 @@ export async function runQueueLand(options: CliOptions, deps: LandDeps = {}): Pr
 	}
 
 	if (options.dryRun) {
-		emitText(options, `  (dry run) would compose "${target.name}" from #${target.tail}`);
+		context.output.line(`  (dry run) would compose "${target.name}" from #${target.tail}`);
 		if (inspection.rebuild !== undefined) {
-			emitText(options, `  (dry run) would reset it first: ${inspection.rebuild}`);
+			context.output.line(`  (dry run) would reset it first: ${inspection.rebuild}`);
 		} else if (inspection.advance !== undefined) {
-			emitText(options, "  (dry run) would merge the members' new commits into it first");
+			context.output.line("  (dry run) would merge the members' new commits into it first");
 		}
 
 		for (const command of landPrCommands(target, options.base)) {
-			emitText(options, command.line);
+			context.output.line(command.line);
 		}
 
 		return;
 	}
 
 	if (inspection.rebuild !== undefined) {
-		(deps.reset ?? resetIntegration)(target.name);
-		emitText(options, `  ↺ Recomposing "${target.name}": ${inspection.rebuild}`);
+		context.resetIntegration(target.name);
+		context.output.line(`  ↺ Recomposing "${target.name}": ${inspection.rebuild}`);
 	} else if (composed !== undefined && inspection.advance !== undefined) {
-		(deps.advance ?? advanceComposition)(composed, target, inspection.advance);
-		emitText(
-			options,
+		context.advanceIntegration(composed, target, inspection.advance);
+		context.output.line(
 			`  ↻ Merging new member commits into "${target.name}"; review covers only what changed`,
 		);
 	}
 
-	const compose = deps.compose ?? composeLandTarget;
-	await compose(options, target);
+	await context.composeLand(options, target);
 
-	const blocker = compositionBlocker(readIntegration(target.name), target.name);
+	const blocker = compositionBlocker(context.readIntegration(target.name), target.name);
 	if (blocker !== undefined) {
 		throw new Error(
 			`Cannot hand "${target.name}" to a human yet: ${blocker}. Resume it with \`pnpm sandcastle integration-resume --name ${target.name}\`.`,
 		);
 	}
 
-	await reportPullRequest(options, target, run, deps.draft ?? draftLandPr);
+	await reportPullRequest(options, target, context);
 }

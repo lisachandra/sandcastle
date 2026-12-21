@@ -8,12 +8,22 @@ import { parseArgs } from "../cli.js";
 import type { AgentProfile } from "../config.js";
 import { config, io } from "../runtime.js";
 import { ExitError, registerTestHooks, tmpRoot } from "../test-helpers.js";
+import { createQueueContext } from "./context.js";
+import { laneArgs, type LaneOutcome, type LaneSpawnParams } from "./lane.js";
 import { queueLockPath, runLockName } from "./lock.js";
 import { emptyQueueManifest, type QueueManifest, writeQueueManifest } from "./manifest.js";
-import { laneArgs, type LaneOutcome, type LaneSpawnParams, runParallelPool } from "./pool.js";
+import { runParallelPool as runPool } from "./pool.js";
 import { profileByName, profileForLane, resolveLaneAgents } from "./profile.js";
 
 registerTestHooks();
+
+/** Runs the context-driven pool with a stub lane starter replacing the production child spawner. */
+function runParallelPool(
+	parsed: ReturnType<typeof parseArgs>,
+	spawnLane: (params: LaneSpawnParams) => Promise<LaneOutcome>,
+) {
+	return runPool(parsed, { ...createQueueContext(parsed), spawnLane });
+}
 
 const primary = join(tmpRoot, "pool-primary");
 const relativeManifest = "sandcastle.queue.pool.json";

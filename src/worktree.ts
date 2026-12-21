@@ -472,11 +472,11 @@ export function pushThenRemoveWorktree(branch: string, worktreePath: string): vo
  *   The implementation lives in `assets/cmdQuote.mjs` so the standalone zcode wrapper uses the same
  *   rule. `cmd.exe` re-parses everything after `/c`: with a bare path, a directory whose name
  *   contains `&` splits the command and the remainder executes at the operator's privilege. Between
- *   double quotes those characters lose their meaning; `^` is the quoting character itself, so it is
- *   doubled and cannot escape the closing quote.
+ *   double quotes those characters lose their meaning; `^` is the quoting character itself, so it
+ *   is doubled and cannot escape the closing quote.
  * @internal
  */
-export { cmdQuote };
+export { cmdQuote } from "../assets/cmdQuote.mjs";
 
 /**
  * The argv handed to `cmd.exe` for a `rmdir /s /q`.

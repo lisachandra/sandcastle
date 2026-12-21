@@ -4,11 +4,11 @@ import { join } from "node:path";
 import { describe, test } from "vitest";
 
 import { CancelError, cancellation, cancelledExitCode } from "../cancel.js";
-import type { CliOptions } from "../cli.js";
 import { parseArgs } from "../cli.js";
 import { config, io } from "../runtime.js";
 import { writeState } from "../state.js";
 import { cleanupIssueArtifacts, makeState, registerTestHooks, tmpRoot } from "../test-helpers.js";
+import { createQueueContext, type QueueContext } from "./context.js";
 import { batchLockName, queueLockPath, runLockName } from "./lock.js";
 import {
 	emptyQueueManifest,
@@ -153,10 +153,10 @@ async function run(
 ): Promise<RunResult> {
 	const calls: RunResult["calls"] = [];
 	// Records every call; an injected stub runs first so it can mutate the manifest mid-run.
-	const dispatch: QueueDispatch = async (
+	const dispatch: QueueContext["dispatch"] = async (
+		runOptions,
 		name,
 		issues,
-		runOptions: CliOptions,
 		resume,
 		remaining,
 	) => {
@@ -173,10 +173,12 @@ async function run(
 	}) as typeof console.log;
 	console.error = () => undefined;
 	try {
-		await runQueueRun(parseArgs([...argv, "--model", "test-model"]), {
-			...(options.chain !== undefined ? { chain: options.chain } : {}),
+		const parsed = parseArgs([...argv, "--model", "test-model"]);
+		await runQueueRun(parsed, {
+			...createQueueContext(parsed),
+			...(options.chain !== undefined ? { chainDrift: options.chain } : {}),
 			dispatch,
-			land: options.land,
+			...(options.land !== undefined ? { landBatch: options.land } : {}),
 		});
 	} catch (err) {
 		if (options.reject !== true || !(err instanceof ExitError)) {
@@ -223,7 +225,8 @@ describe("queue run dispatch", () => {
 	test("bootstrap --apply writes a manifest readQueueManifest accepts for a slash-scoped title", () => {
 		stage([], [makeIssue(5, { title: "fix(ui/button): square corners" })]);
 
-		runQueueBootstrap(parseArgs(["queue", "bootstrap", "--apply", "--model", "test-model"]));
+		const options = parseArgs(["queue", "bootstrap", "--apply", "--model", "test-model"]);
+		runQueueBootstrap(options, createQueueContext(options));
 
 		const read = readQueueManifest(manifestPath);
 		assert.deepEqual(
@@ -584,9 +587,11 @@ describe("queue run dispatch", () => {
 			{ backend: "zcode", model: "m2", name: "deep" },
 		];
 		let landed = 0;
+		const parsed = parseArgs(["queue", "run", "--parallel", "2", "--land"]);
 		await assert.rejects(
-			runQueueRun(parseArgs(["queue", "run", "--parallel", "2", "--land"]), {
-				land: () => {
+			runQueueRun(parsed, {
+				...createQueueContext(parsed),
+				landBatch: () => {
 					landed += 1;
 					return Promise.resolve({ ok: true });
 				},
@@ -615,9 +620,11 @@ describe("queue run dispatch", () => {
 		config.queue.parallel = 2;
 		config.agents.catalog = [{ backend: "zcode", model: "m1", name: "flash" }];
 		const landed: Array<string> = [];
+		const parsed = parseArgs(["queue", "run", "--parallel", "2", "--land"]);
 		await assert.rejects(
-			runQueueRun(parseArgs(["queue", "run", "--parallel", "2", "--land"]), {
-				land: (_options, name) => {
+			runQueueRun(parsed, {
+				...createQueueContext(parsed),
+				landBatch: (_options, name) => {
 					landed.push(name);
 					return Promise.resolve({ error: "no manifest", ok: false });
 				},
@@ -652,8 +659,10 @@ describe("queue run dispatch", () => {
 		let poolReturned = false;
 
 		try {
-			await runQueueRun(parseArgs(["queue", "run", "--parallel", "2", "--land"]), {
-				land: (_options, name) => {
+			const parsed = parseArgs(["queue", "run", "--parallel", "2", "--land"]);
+			await runQueueRun(parsed, {
+				...createQueueContext(parsed),
+				landBatch: (_options, name) => {
 					landed.push(name);
 					if (!poolReturned) {
 						composedEarly.push(name);
@@ -706,8 +715,11 @@ describe("queue run dispatch", () => {
 		process.env.SANDCASTLE_QUEUE_RUN_CHILD = "1";
 
 		try {
+			const parsed = parseArgs(["queue", "run", "--parallel", "2"]);
 			await assert.rejects(
-				runQueueRun(parseArgs(["queue", "run", "--parallel", "2"]), {
+				runQueueRun(parsed, {
+					...createQueueContext(parsed),
+					isLaneChild: () => true,
 					pool: () => {
 						pooled += 1;
 						return Promise.resolve({
@@ -880,9 +892,11 @@ describe("cancelling a run", () => {
 		let landed = 0;
 
 		try {
+			const parsed = parseArgs(["queue", "run", "--parallel", "2", "--land"]);
 			await assert.rejects(
-				runQueueRun(parseArgs(["queue", "run", "--parallel", "2", "--land"]), {
-					land: () => {
+				runQueueRun(parsed, {
+					...createQueueContext(parsed),
+					landBatch: () => {
 						landed += 1;
 						return Promise.resolve({ ok: true });
 					},

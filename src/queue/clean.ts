@@ -14,7 +14,6 @@
  *   instead of removed. Cleaning is never a way to cancel work by accident.
  */
 
-import { existsSync, readdirSync } from "node:fs";
 import { resolve as pathResolve } from "node:path";
 
 import type { CliOptions } from "../cli.js";
@@ -24,25 +23,15 @@ import {
 	readGroup,
 	writeGroup,
 } from "../execution/ledger.js";
-import {
-	dirtyPaths,
-	git,
-	gitTry,
-	issueBranch,
-	mergeInProgress,
-	type RegisteredWorktree,
-	registeredWorktrees,
-} from "../git.js";
+import { gitTry, issueBranch, type RegisteredWorktree } from "../git.js";
 import { integrationWorktreePath, readIntegrationManifest } from "../integration/manifest.js";
-import { resetIntegration } from "../integration/orchestrator.js";
 import { publishReviewedBackup } from "../reviewedBackup.js";
-import { integrationsDir, worktreePathForBranch } from "../runtime.js";
+import { worktreePathForBranch } from "../runtime.js";
 import { isIssueApproved, isIssueComplete } from "../state.js";
-import { pruneWorktreeRegistrations, pushThenRemoveWorktree, removeWorktree } from "../worktree.js";
-import { loadQueueState } from "./context.js";
+import { pushThenRemoveWorktree, removeWorktree } from "../worktree.js";
+import { loadQueueState, type QueueContext, worktreeBlocked } from "./context.js";
 import type { LiveQueueState } from "./live.js";
 import { locateIssue, type QueueManifest } from "./manifest.js";
-import { emitJson, emitText } from "./output.js";
 
 /** One issue worktree selected for removal. */
 export interface IssueWorktreeCandidate {
@@ -168,6 +157,7 @@ export function selectIssueWorktrees({
 	live,
 	manifest,
 	isApproved = isIssueApproved,
+	readGroup: readGroupOf = readGroup,
 	selections,
 	worktrees,
 }: {
@@ -175,6 +165,7 @@ export function selectIssueWorktrees({
 	isComplete?: (issue: string) => boolean;
 	live: LiveQueueState;
 	manifest: QueueManifest;
+	readGroup?: (id: string) => undefined | GroupLedger;
 	selections: CleanSelections;
 	worktrees: ReadonlyArray<RegisteredWorktree>;
 }): { kept: Array<KeptWorktree>; remove: Array<IssueWorktreeCandidate> } {
@@ -185,7 +176,7 @@ export function selectIssueWorktrees({
 	for (const worktree of worktrees) {
 		const groupId = /^sandcastle\/group-(.+)$/u.exec(worktree.branch ?? "")?.[1];
 		if (groupId !== undefined) {
-			const group = readGroup(groupId);
+			const group = readGroupOf(groupId);
 			if (!group || !samePath(worktreePathForBranch(group.branch), worktree.path)) {
 				kept.push({ path: worktree.path, reason: "not a registered execution group path" });
 				continue;
@@ -311,35 +302,38 @@ export function selectIntegrations(params: {
 	return { kept, remove };
 }
 
-/** Integration names that have a directory under the integrations dir. */
-function integrationNamesOnDisk(): Array<string> {
-	if (!existsSync(integrationsDir)) {
-		return [];
-	}
-
-	try {
-		return readdirSync(integrationsDir, { withFileTypes: true })
-			.filter((entry) => entry.isDirectory())
-			.map((entry) => entry.name)
-			.sort();
-	} catch {
-		return [];
-	}
+/** Collaborators the removal path reads; `runQueueClean` supplies them from the context. */
+export interface CleanRemovalCollaborators {
+	assertGroupCheckpoints(group: GroupLedger, phase: "implement" | "review"): string;
+	gitTry(args: ReadonlyArray<string>): undefined | string;
+	isIssueApproved(issue: string): boolean;
+	isIssueComplete(issue: string): boolean;
+	publishReviewedBackup(
+		reviewedHead: string,
+		branch: string,
+		members: ReadonlyArray<string>,
+	): void;
+	pushThenRemoveWorktree(branch: string, path: string): void;
+	readGroup(id: string): undefined | GroupLedger;
+	removeWorktree(path: string): void;
+	worktreeBlocked(path: string, force: boolean): undefined | string;
+	writeGroup(group: GroupLedger): void;
 }
 
-/** Refuses to remove a worktree that is dirty or mid-merge, unless `--force`. */
-function removable(path: string, force: boolean): string | undefined {
-	if (!existsSync(path)) {
-		return undefined;
-	}
-
-	if (mergeInProgress(path)) {
-		return "merge in progress";
-	}
-
-	const dirty = dirtyPaths(path);
-	return dirty.length === 0 || force ? undefined : `dirty (${dirty.length} path(s))`;
-}
+const defaultCleanRemovalCollaborators: CleanRemovalCollaborators = {
+	assertGroupCheckpoints,
+	gitTry: (args) => gitTry([...args]),
+	isIssueApproved,
+	isIssueComplete,
+	publishReviewedBackup,
+	pushThenRemoveWorktree,
+	readGroup,
+	removeWorktree: (path) => {
+		removeWorktree(path, { force: true });
+	},
+	worktreeBlocked,
+	writeGroup,
+};
 
 /**
  * Removes one issue worktree, returning the line to report.
@@ -357,8 +351,12 @@ export function removeIssueWorktree(
 	options: CliOptions,
 	candidate: IssueWorktreeCandidate,
 	selections: CleanSelections,
+	collaborators: CleanRemovalCollaborators = defaultCleanRemovalCollaborators,
 ): string {
-	const blocked = removable(candidate.path, candidate.group ? false : options.force === true);
+	const blocked = collaborators.worktreeBlocked(
+		candidate.path,
+		candidate.group ? false : options.force === true,
+	);
 	if (blocked !== undefined) {
 		return candidate.group
 			? `  ⏭ Kept execution group ${candidate.group.id}: ${blocked}; resolve the shared worktree before cleanup.`
@@ -366,39 +364,44 @@ export function removeIssueWorktree(
 	}
 
 	if (candidate.group) {
-		const group = readGroup(candidate.group.id);
+		const group = collaborators.readGroup(candidate.group.id);
 		if (!group || group.status !== "published") {
 			throw new Error("Group review changed; refusing cleanup");
 		}
-		const reviewedHead = assertGroupCheckpoints(group, "review");
+		const reviewedHead = collaborators.assertGroupCheckpoints(group, "review");
 		if (reviewedHead !== group.reviewHead) {
 			throw new Error("Group review changed; refusing cleanup");
 		}
 		const members = group.selection!.issues;
-		if (!members.every((member) => isIssueComplete(member) && isIssueApproved(member))) {
+		if (
+			!members.every(
+				(member) =>
+					collaborators.isIssueComplete(member) && collaborators.isIssueApproved(member),
+			)
+		) {
 			throw new Error("Group member approval changed; refusing cleanup");
 		}
 		if (selections.pushAndDelete) {
-			publishReviewedBackup(reviewedHead, group.branch, members);
+			collaborators.publishReviewedBackup(reviewedHead, group.branch, members);
 		}
-		removeWorktree(candidate.path, { force: true });
+		collaborators.removeWorktree(candidate.path);
 		group.cleanupPending = false;
 		group.status = "cleaned";
-		writeGroup(group);
+		collaborators.writeGroup(group);
 		return `  ⌫ Removed execution group ${group.id} worktree once (${candidate.reason})`;
 	}
 	const branch = issueBranch(candidate.issue);
 	let pushed = "";
 	if (selections.pushAndDelete) {
 		// The shared helper owns the push-before-remove order; a failed push throws, so nothing goes.
-		pushThenRemoveWorktree(branch, candidate.path);
+		collaborators.pushThenRemoveWorktree(branch, candidate.path);
 		pushed = ` and pushed ${branch}`;
 	} else {
-		removeWorktree(candidate.path, { force: true });
+		collaborators.removeWorktree(candidate.path);
 	}
 
 	const dropped =
-		selections.dropBranch && gitTry(["branch", "-D", branch]) !== undefined
+		selections.dropBranch && collaborators.gitTry(["branch", "-D", branch]) !== undefined
 			? ` and branch ${branch}`
 			: "";
 	return `  ⌫ Removed #${candidate.issue} worktree (${candidate.reason})${pushed}${dropped}`;
@@ -407,11 +410,12 @@ export function removeIssueWorktree(
 /**
  * - Runs `queue clean`: reports, then removes, the worktrees the selections allow.
  * - @param options - Parsed CLI options; `--dry-run` reports without removing anything.
+ * - @param context - The injected state, worktree, integration, and output collaborators.
  * - @remarks Read-only under `--dry-run`, and never removes a worktree that is dirty, mid-merge, or
- *   still needed. Manifest writes go through `transactQueueManifest`, so `queue.commit` still
+ *   still needed. Manifest writes go through the context's transaction, so `queue.commit` still
  *   applies.
  */
-export function runQueueClean(options: CliOptions): void {
+export function runQueueClean(options: CliOptions, context: QueueContext): void {
 	const selections: CleanSelections = {
 		all: options.cleanAll === true,
 		batch: options.cleanBatch,
@@ -425,13 +429,25 @@ export function runQueueClean(options: CliOptions): void {
 		stale: options.cleanStale === true || options.cleanAll === true,
 	};
 
-	const { live, manifest } = loadQueueState();
+	const { live, manifest } = loadQueueState(context);
 	assertBatchExists(manifest, selections.batch);
-	const worktrees = registeredWorktrees();
+	const worktrees = context.registeredWorktrees();
 
-	const issue = selectIssueWorktrees({ live, manifest, selections, worktrees });
+	const issue = selectIssueWorktrees({
+		isApproved: context.isIssueApproved,
+		isComplete: context.isIssueComplete,
+		live,
+		manifest,
+		readGroup: context.readGroup,
+		selections,
+		worktrees,
+	});
 	const integrations = selections.integrations
-		? selectIntegrations({ names: integrationNamesOnDisk(), selections })
+		? selectIntegrations({
+				names: context.integrationNames(),
+				readManifest: context.readIntegration,
+				selections,
+			})
 		: { kept: [], remove: [] };
 
 	const plan: CleanPlan = {
@@ -441,70 +457,64 @@ export function runQueueClean(options: CliOptions): void {
 	};
 
 	if (options.jsonOut) {
-		emitJson(plan);
+		context.output.json(plan);
 	} else {
-		emitText(
-			options,
+		context.output.line(
 			`  Plan: ${String(plan.issueWorktrees.length)} issue worktree(s), ${String(plan.integrations.length)} integration(s)`,
 		);
 		for (const candidate of plan.issueWorktrees) {
-			emitText(
-				options,
+			context.output.line(
 				`    ⌫ #${candidate.issue} (${candidate.reason}) — ${candidate.path}`,
 			);
 		}
 
 		for (const candidate of plan.integrations) {
-			emitText(options, `    ⌫ ${candidate.name} (${candidate.reason})`);
+			context.output.line(`    ⌫ ${candidate.name} (${candidate.reason})`);
 		}
 
 		for (const entry of plan.kept) {
-			emitText(options, `    ⏭ kept ${entry.path}: ${entry.reason}`);
+			context.output.line(`    ⏭ kept ${entry.path}: ${entry.reason}`);
 		}
 
 		if (selections.batch !== undefined) {
-			emitText(options, `  (--batch ${selections.batch}: only that batch's members)`);
+			context.output.line(`  (--batch ${selections.batch}: only that batch's members)`);
 		}
 
 		if (selections.pushAndDelete) {
-			emitText(
-				options,
+			context.output.line(
 				"  (--push-and-delete: managed refs are backed up to origin before their worktree goes)",
 			);
 		}
 
 		if (selections.pruneGit) {
-			emitText(
-				options,
+			context.output.line(
 				"  (--prune-git: worktree registrations whose directory is already gone are swept)",
 			);
 		}
 	}
 
 	if (options.dryRun) {
-		emitText(options, "  (dry run — nothing removed)");
+		context.output.line("  (dry run — nothing removed)");
 		return;
 	}
 
 	for (const candidate of plan.issueWorktrees) {
-		emitText(options, removeIssueWorktree(options, candidate, selections));
+		context.output.line(removeIssueWorktree(options, candidate, selections, context));
 	}
 
 	for (const candidate of plan.integrations) {
 		if (candidate.reset) {
-			resetIntegration(candidate.name);
-			emitText(
-				options,
+			context.resetIntegration(candidate.name);
+			context.output.line(
 				`  ⌫ Reset integration ${candidate.name} (worktree, branch, manifest)`,
 			);
 		} else {
-			const blocked = removable(candidate.path, options.force === true);
+			const blocked = context.worktreeBlocked(candidate.path, options.force === true);
 			if (blocked === undefined) {
-				removeWorktree(candidate.path, { force: true });
-				emitText(options, `  ⌫ Removed the ${candidate.name} integration worktree`);
+				context.removeWorktree(candidate.path, { force: true });
+				context.output.line(`  ⌫ Removed the ${candidate.name} integration worktree`);
 			} else {
-				emitText(
-					options,
+				context.output.line(
 					`  ⏭ Kept ${candidate.name}: ${blocked}; pass --force to remove it anyway.`,
 				);
 			}
@@ -512,17 +522,15 @@ export function runQueueClean(options: CliOptions): void {
 	}
 
 	if (selections.pruneGit) {
-		const swept = pruneWorktreeRegistrations();
-		emitText(
-			options,
+		const swept = context.pruneWorktreeRegistrations();
+		context.output.line(
 			swept.length === 0
 				? "  ✓ No orphaned worktree registrations."
 				: `  ✓ Swept ${String(swept.length)} orphaned worktree registration(s): ${swept.join(", ")}`,
 		);
 	}
 
-	emitText(
-		options,
+	context.output.line(
 		`  ✓ Cleaned ${String(plan.issueWorktrees.length + plan.integrations.length)} worktree(s).`,
 	);
 }

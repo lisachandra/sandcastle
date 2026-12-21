@@ -132,21 +132,18 @@ describe("queue manifest", () => {
 		writeQueueManifest(sample(), path);
 		const before = readFileSync(path, "utf-8");
 
-		assert.throws(
-			() => {
-				writeQueueManifest(
-					{
-						...sample(),
-						sequences: [
-							{ issues: ["1"], name: "A" },
-							{ issues: ["2"], name: "A" },
-						],
-					},
-					path,
-				);
-			},
-			/repeats batch name\(s\): A/u,
-		);
+		assert.throws(() => {
+			writeQueueManifest(
+				{
+					...sample(),
+					sequences: [
+						{ issues: ["1"], name: "A" },
+						{ issues: ["2"], name: "A" },
+					],
+				},
+				path,
+			);
+		}, /repeats batch name\(s\): A/u);
 		assert.equal(readFileSync(path, "utf-8"), before, "the existing manifest is untouched");
 	});
 

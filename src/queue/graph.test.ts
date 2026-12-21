@@ -18,6 +18,13 @@ import { computeQueueView } from "./render.js";
 
 registerTestHooks();
 
+function hasControlCharacter(text: string): boolean {
+	return [...text].some((character) => {
+		const code = character.codePointAt(0) ?? 0;
+		return (code < 32 && code !== 10) || (code >= 127 && code <= 159);
+	});
+}
+
 function issue(number: string, overrides: Partial<LiveIssue> = {}): LiveIssue {
 	return {
 		doubleState: false,
@@ -347,13 +354,13 @@ describe("queue graph renderings", () => {
 			renderQueueMermaid(clean, { issues: true }),
 			"stripping controls leaves Mermaid escaping identical",
 		);
-		assert.doesNotMatch(mermaid, /[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/u);
+		assert.equal(hasControlCharacter(mermaid), false);
 		for (const entity of ["#quot;", "#123;", "#125;", "#124;", "#lt;", "#gt;", "#amp;"]) {
 			assert.ok(mermaid.includes(entity), `Mermaid output keeps ${entity}`);
 		}
 
 		const markdown = renderQueueMarkdown(graph, { issues: true });
-		assert.doesNotMatch(markdown, /[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/u);
+		assert.equal(hasControlCharacter(markdown), false);
 		assert.ok(markdown.includes("#quot;"));
 	});
 

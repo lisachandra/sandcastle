@@ -24,12 +24,9 @@ import {
 	selectIntegrations,
 	selectIssueWorktrees,
 } from "./clean.js";
+import { createQueueContext } from "./context.js";
 import type { LiveIssue, LiveQueueState } from "./live.js";
-import {
-	emptyQueueManifest,
-	type QueueManifest,
-	writeQueueManifest,
-} from "./manifest.js";
+import { emptyQueueManifest, type QueueManifest, writeQueueManifest } from "./manifest.js";
 
 registerTestHooks();
 
@@ -360,7 +357,8 @@ describe("queue clean command state", () => {
 			lines.push(args.map(String).join(" "));
 		}) as typeof console.log;
 		try {
-			runQueueClean(parseArgs(["queue", "clean", "--closed", "--dry-run", "--json"]));
+			const options = parseArgs(["queue", "clean", "--closed", "--dry-run", "--json"]);
+			runQueueClean(options, createQueueContext(options));
 		} finally {
 			console.log = original;
 		}

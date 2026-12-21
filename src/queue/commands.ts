@@ -15,7 +15,6 @@ import type { CliOptions } from "../cli.js";
 import { config } from "../runtime.js";
 import { runQueueCancel } from "./cancel.js";
 import { runQueueClean } from "./clean.js";
-import { upsertGraphComment } from "./comment.js";
 import { createQueueContext, loadQueueState, type QueueContext } from "./context.js";
 import {
 	buildQueueGraph,
@@ -23,7 +22,6 @@ import {
 	renderQueueMarkdown,
 	renderQueueMermaid,
 } from "./graph.js";
-import { writeGraphPage } from "./graph-write.js";
 import { runQueueLand } from "./land.js";
 import {
 	runQueueAdd,
@@ -35,7 +33,7 @@ import {
 } from "./ops.js";
 import { type QueueView, renderQueueText } from "./render.js";
 import { runQueueBootstrap, runQueueRun } from "./run.js";
-import { isLoopbackHost, openBrowser, startQueueServer } from "./serve.js";
+import { isLoopbackHost } from "./serve.js";
 export type QueueSubcommand =
 	| "add"
 	| "run"
@@ -136,7 +134,7 @@ export function runQueueCommand(
 	context: QueueContext = createQueueContext(options),
 ): void | Promise<void> {
 	if (options.queueSubcommand === "cancel") {
-		if (!runQueueCancel(options)) {
+		if (!runQueueCancel(options, context)) {
 			context.exit(1);
 		}
 
@@ -154,7 +152,7 @@ export function runQueueCommand(
 			break;
 		}
 		case "bootstrap": {
-			runQueueBootstrap(options);
+			runQueueBootstrap(options, context);
 			break;
 		}
 		case "check": {
@@ -162,7 +160,7 @@ export function runQueueCommand(
 			break;
 		}
 		case "clean": {
-			runQueueClean(options);
+			runQueueClean(options, context);
 			break;
 		}
 		case "graph": {
@@ -170,7 +168,7 @@ export function runQueueCommand(
 			break;
 		}
 		case "land": {
-			return runQueueLand(options);
+			return runQueueLand(options, context);
 		}
 		case "list": {
 			runQueueList(options, context);
@@ -193,7 +191,7 @@ export function runQueueCommand(
 			break;
 		}
 		case "run": {
-			return runQueueRun(options);
+			return runQueueRun(options, context);
 		}
 		case "sequence": {
 			runQueueSequence(options, context);
@@ -261,15 +259,18 @@ function graphFormat(options: CliOptions): "json" | "ascii" | "mermaid" {
  * view instead of a summary of it. Loopback only, read-only, and never a manifest write.
  */
 async function runQueueServe(options: CliOptions, context: QueueContext): Promise<void> {
-	const server = await startQueueServer({
+	const server = await context.startServer(
+		{
+			host: options.queueHost,
+			port: options.queuePort,
+			repository: context.repository(),
+		},
 		/*
 		 * The page asks for the same complete view `queue list` prints — through the same context and
 		 * derivation — so a batch cannot read READY in one rendering and GATED in the other.
 		 */
-		context,
-		host: options.queueHost,
-		port: options.queuePort,
-	});
+		() => loadQueueState(context).view,
+	);
 	context.output.line(`  ✓ Queue graph on ${server.url} (Ctrl+C stops it)`);
 	/*
 	 * `--host` is the deliberate opt-out of loopback, so leaving it is reported rather than refused:
@@ -282,7 +283,7 @@ async function runQueueServe(options: CliOptions, context: QueueContext): Promis
 	}
 
 	if (options.queueOpen === true) {
-		openBrowser(server.url);
+		context.openBrowser(server.url);
 	}
 
 	await server.closed;
@@ -303,11 +304,13 @@ function runQueueGraph(options: CliOptions, context: QueueContext): void {
 	if (options.queueWrite !== undefined || options.queueComment !== undefined) {
 		const markdown = renderQueueMarkdown(graph, { issues: expanded });
 		if (options.queueWrite !== undefined) {
-			context.output.line(`  ✓ Wrote ${writeGraphPage(options.queueWrite, markdown)}`);
+			context.output.line(
+				`  ✓ Wrote ${context.writeGraphPage(options.queueWrite, markdown)}`,
+			);
 		}
 
 		if (options.queueComment !== undefined) {
-			const outcome = upsertGraphComment({
+			const outcome = context.upsertGraphComment({
 				body: markdown,
 				issue: options.queueComment,
 				repository: `${identifiers.owner}/${identifiers.name}`,
