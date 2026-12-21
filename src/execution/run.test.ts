@@ -618,6 +618,39 @@ describe("grouped batch lifecycle", () => {
 		assert.equal(s.group().retainedChanges, undefined);
 	});
 
+	test("reconcileChanges stops after three correctable answers and names the last diagnostic", async () => {
+		const s = stage();
+		const run = doubles.run.getMockImplementation()!;
+		doubles.run.mockImplementation(async (attempt) => {
+			const result = await run(attempt);
+			if (attempt.name?.startsWith("design")) {
+				s.makeDirty();
+			}
+			return result;
+		});
+		const planner = io.run;
+		const diagnostics: Array<string> = [];
+		io.run = (async (options: Parameters<typeof io.run>[0]) => {
+			if (!options.name?.startsWith("reconcile")) {
+				return planner(options);
+			}
+			diagnostics.push(String(options.promptArgs?.DIAGNOSTIC));
+			return { ...emptyRun(), output: { paths: [], replan: false } };
+		}) as typeof io.run;
+
+		await assert.rejects(
+			runGroupedBatch("group-test", doubles.order, s.options),
+			/Reconciliation failed after 3 attempts: .*Assess every remaining dirty path exactly once/u,
+		);
+		assert.equal(diagnostics.length, 3);
+		assert.equal(diagnostics[0], "");
+		assert.match(diagnostics[1] ?? "", /Assess every remaining dirty path exactly once/u);
+		assert.match(diagnostics[2] ?? "", /Assess every remaining dirty path exactly once/u);
+		assert.equal(s.refs.size, 0, "nothing is published after exhausted reconciliation");
+		assert.equal(s.group().status, "running");
+		assert.ok(existsSync(groupLedgerPath(s.group().id)), "ledger remains for recovery");
+	});
+
 	test("review corrections request fresh checkpoints even after all dirt is committed", async () => {
 		const s = stage();
 		const run = doubles.run.getMockImplementation()!;
