@@ -166,6 +166,44 @@ describe("queue landing", () => {
 		);
 	});
 
+	test("land PR body note lines carry stripped text and preserve line structure", () => {
+		const hostile = "\u001b[31m\u009b\u007f\t\r";
+		const target = resolveLandTarget(
+			manifest({
+				sequences: [
+					{
+						issues: ["382", "383"],
+						name: "ui-wiring-work",
+						notes: `one ${hostile}run\n382 \u009bsecond\u001b`,
+						roles: { "382": `shell ${hostile}role` },
+						title: `ui ${hostile}wiring`,
+					},
+				],
+			}),
+			"ui-wiring-work",
+		);
+
+		assert.deepEqual(target.notes, ["one [31mrun", "382 second"]);
+		assert.equal(target.roles?.["382"], "shell [31mrole");
+		assert.equal(target.title, "ui [31mwiring");
+
+		const title = landPrTitle(target);
+		const body = landPrBody(target);
+		const lines = body.split("\n");
+		assert.doesNotMatch(title, /[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/u);
+		assert.doesNotMatch(body, /[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/u);
+		assert.ok(lines.includes("> one [31mrun"), lines.join("\n"));
+		assert.ok(lines.includes("> 382 second"), lines.join("\n"));
+		assert.match(body, /Members in run order: #382 shell \[31mrole, #383/u);
+		assert.deepEqual(
+			lines.filter((line) => line.startsWith("Closes #")),
+			["Closes #382", "Closes #383"],
+		);
+
+		const commands = landPrCommands(target, "main");
+		assert.doesNotMatch(commands.map((command) => command.line).join("\n"), /[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/u);
+	});
+
 	test("closes every member from the body, and says what each member did", () => {
 		const body = landPrBody(resolveLandTarget(manifest(), "ui-wiring-work"));
 

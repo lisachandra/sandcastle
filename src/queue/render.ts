@@ -7,6 +7,7 @@
 import { integrationBranch } from "../integration/manifest.js";
 import type { LiveIssue, LiveQueueState } from "./live.js";
 import { type QueueManifest, referencedIssues, unknownGateTargets } from "./manifest.js";
+import { sanitizeQueueView } from "./sanitize.js";
 
 export interface QueueIssueView {
 	found: boolean;
@@ -254,7 +255,7 @@ export function computeQueueView(
 		);
 	}
 
-	return {
+	return sanitizeQueueView({
 		closed,
 		drift,
 		missing,
@@ -263,7 +264,7 @@ export function computeQueueView(
 		unplaced,
 		unscanned,
 		updated: manifest.updatedAt,
-	};
+	});
 }
 
 /** Notes split into renderable lines; a batch may carry none. */

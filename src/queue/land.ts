@@ -35,6 +35,7 @@ import { clearAfterReferences, deleteSequence, removeIssue } from "./mutations.j
 import { emitText } from "./output.js";
 import { draftLandPr } from "./pr-draft.js";
 import { transactQueueManifest } from "./persist.js";
+import { sanitizeRoleValues, stripControlCharacters } from "./sanitize.js";
 
 /** Integration statuses where the branch is composed and the only work left is the human merge. */
 const landedStatuses: ReadonlySet<IntegrationManifest["status"]> = new Set<
@@ -86,10 +87,10 @@ export function resolveLandTarget(manifest: QueueManifest, name: string): LandTa
 	return {
 		issues: [...sequence.issues],
 		name,
-		notes: noteLines(sequence.notes),
-		roles: sequence.roles,
+		notes: noteLines(sequence.notes).map((line) => stripControlCharacters(line)),
+		roles: sanitizeRoleValues(sequence.roles),
 		tail,
-		title: sequence.title,
+		title: sequence.title === undefined ? undefined : stripControlCharacters(sequence.title),
 	};
 }
 

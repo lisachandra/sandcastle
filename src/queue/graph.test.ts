@@ -296,6 +296,67 @@ describe("queue graph renderings", () => {
 		);
 	});
 
+	test("Mermaid escaping keeps its metacharacter entities after control-character stripping", () => {
+		const hostile = "\u001b\u009b\u007f\t\r";
+		const graph = graphFor(
+			{
+				sequences: [
+					{
+						issues: ["1"],
+						name: "V",
+						roles: { "1": `Role ${hostile}"r" {z} | <a> & b` },
+						title: `Batch ${hostile}"b" {y} | <x> & c`,
+					},
+					{ issues: ["2"], name: "C4" },
+				],
+				serialized: [
+					{
+						issues: ["1", "2"],
+						name: "R2",
+						reason: `Reason ${hostile}"q" {types} | <x> & y`,
+					},
+				],
+			},
+			live(issue("1", { title: `Title ${hostile}"t" {brace} | <angle> & amp` }), issue("2")),
+		);
+		const clean = graphFor(
+			{
+				sequences: [
+					{
+						issues: ["1"],
+						name: "V",
+						roles: { "1": 'Role "r" {z} | <a> & b' },
+						title: 'Batch "b" {y} | <x> & c',
+					},
+					{ issues: ["2"], name: "C4" },
+				],
+				serialized: [
+					{
+						issues: ["1", "2"],
+						name: "R2",
+						reason: 'Reason "q" {types} | <x> & y',
+					},
+				],
+			},
+			live(issue("1", { title: 'Title "t" {brace} | <angle> & amp' }), issue("2")),
+		);
+
+		const mermaid = renderQueueMermaid(graph, { issues: true });
+		assert.equal(
+			mermaid,
+			renderQueueMermaid(clean, { issues: true }),
+			"stripping controls leaves Mermaid escaping identical",
+		);
+		assert.doesNotMatch(mermaid, /[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/u);
+		for (const entity of ["#quot;", "#123;", "#125;", "#124;", "#lt;", "#gt;", "#amp;"]) {
+			assert.ok(mermaid.includes(entity), `Mermaid output keeps ${entity}`);
+		}
+
+		const markdown = renderQueueMarkdown(graph, { issues: true });
+		assert.doesNotMatch(markdown, /[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/u);
+		assert.ok(markdown.includes("#quot;"));
+	});
+
 	test("--issues expands a batch into its members and chains them in run order", () => {
 		const graph = graphFor(
 			{ sequences: [{ issues: ["1", "2"], name: "A1" }] },
