@@ -16,7 +16,7 @@ import { config } from "../runtime.js";
 import { runQueueCancel } from "./cancel.js";
 import { runQueueClean } from "./clean.js";
 import { upsertGraphComment } from "./comment.js";
-import { createQueueContext, type QueueContext } from "./context.js";
+import { createQueueContext, loadQueueState, type QueueContext } from "./context.js";
 import {
 	buildQueueGraph,
 	renderQueueAscii,
@@ -33,7 +33,7 @@ import {
 	runQueueRule,
 	runQueueSequence,
 } from "./ops.js";
-import { computeQueueView, type QueueView, renderQueueText } from "./render.js";
+import { type QueueView, renderQueueText } from "./render.js";
 import { runQueueBootstrap, runQueueRun } from "./run.js";
 import { isLoopbackHost, openBrowser, startQueueServer } from "./serve.js";
 export type QueueSubcommand =
@@ -206,18 +206,7 @@ export function runQueueCommand(
 }
 
 function liveView(context: QueueContext): QueueView {
-	const manifest = context.readManifest();
-	const live = context.fetchLive(manifest);
-	const view = computeQueueView(manifest, live, {
-		gates: context.gates(manifest),
-	});
-	/*
-	 * Chain containment is git state, which `computeQueueView` (pure over the manifest and GitHub)
-	 * cannot see. A break here names members whose branches fell out of run order — usually a
-	 * follow-up inserted ahead of members that had already run.
-	 */
-	view.drift.push(...context.chainDrift(manifest));
-	return view;
+	return loadQueueState(context).view;
 }
 
 function runQueueList(options: CliOptions, context: QueueContext): void {
@@ -273,13 +262,13 @@ function graphFormat(options: CliOptions): "json" | "ascii" | "mermaid" {
  */
 async function runQueueServe(options: CliOptions, context: QueueContext): Promise<void> {
 	const server = await startQueueServer({
+		/*
+		 * The page asks for the same complete view `queue list` prints — through the same context and
+		 * derivation — so a batch cannot read READY in one rendering and GATED in the other.
+		 */
+		context,
 		host: options.queueHost,
 		port: options.queuePort,
-		/*
-		 * The page asks for the same view `queue list` prints — through the same context — so a batch
-		 * cannot read READY in one rendering and GATED in the other.
-		 */
-		view: () => liveView(context),
 	});
 	context.output.line(`  ✓ Queue graph on ${server.url} (Ctrl+C stops it)`);
 	/*

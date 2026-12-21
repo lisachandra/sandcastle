@@ -152,6 +152,46 @@ describe("queue list", () => {
 		}, StopSignal);
 		assert.deepEqual(stub.fake.codes, [1]);
 	});
+
+	test("queue list and queue check derive the same chain drift as the context", () => {
+		const stub = fakeQueueContext(cleanManifest(), {
+			live: { issues: { 10: {}, 11: {} } },
+		});
+		const calls = { chainDrift: 0, fetchLive: 0, gates: 0, readManifest: 0 };
+		const readManifest = stub.context.readManifest;
+		const fetchLive = stub.context.fetchLive;
+		const gates = stub.context.gates;
+		const chainLine = 'Chain break in batch "progression-work": b (#11) ...';
+		stub.context.readManifest = () => {
+			calls.readManifest += 1;
+			return readManifest();
+		};
+		stub.context.fetchLive = (manifest) => {
+			calls.fetchLive += 1;
+			return fetchLive(manifest);
+		};
+		stub.context.gates = (manifest) => {
+			calls.gates += 1;
+			return gates(manifest);
+		};
+		stub.context.chainDrift = () => {
+			calls.chainDrift += 1;
+			return [chainLine];
+		};
+
+		runQueueCommand(parseArgs(["queue", "list"]), stub.context);
+		const listed = humanText(stub.fake);
+		assert.ok(listed.includes(chainLine), listed);
+
+		stub.fake.lines.splice(0);
+		assert.throws(() => {
+			runQueueCommand(parseArgs(["queue", "check"]), stub.context);
+		}, StopSignal);
+		const checked = humanText(stub.fake);
+		assert.ok(checked.includes(chainLine), checked);
+		assert.deepEqual(stub.fake.codes, [1]);
+		assert.deepEqual(calls, { chainDrift: 2, fetchLive: 2, gates: 2, readManifest: 2 });
+	});
 });
 
 describe("the disabled-queue check", () => {

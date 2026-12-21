@@ -80,6 +80,14 @@ function stageQueue(queue: QueueManifest = manifest()): void {
 	config.queue.lease = "off";
 	writeQueueManifest(queue, join(primary, relativeManifest));
 
+	io.execSync = ((command: string) => {
+		const text = String(command);
+		if (text.startsWith("gh issue list")) {
+			return "[]";
+		}
+
+		throw new Error(`unexpected execSync: ${text}`);
+	}) as typeof io.execSync;
 	io.execFileSync = ((command: string, args?: string | ReadonlyArray<string>) => {
 		const argv = Array.isArray(args) ? args.map(String) : [];
 		if (command === "git" && argv.includes("--git-common-dir")) {

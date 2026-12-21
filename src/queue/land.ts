@@ -27,9 +27,9 @@ import {
 	resumeIntegration,
 	runNewIntegration,
 } from "../integration/orchestrator.js";
-import { config, io, repoRoot } from "../runtime.js";
+import { io, repoRoot } from "../runtime.js";
 import type { IntegrationManifest } from "../types.js";
-import { fetchLiveQueueState } from "./live.js";
+import { loadQueueState } from "./context.js";
 import { type QueueManifest, readQueueManifest } from "./manifest.js";
 import { clearAfterReferences, deleteSequence, removeIssue } from "./mutations.js";
 import { emitText } from "./output.js";
@@ -592,11 +592,7 @@ async function reportPullRequest(
  */
 export function finishLand(options: CliOptions, target: LandTarget, run: LandDeps["run"]): void {
 	void run;
-	const live = fetchLiveQueueState({
-		humanLabel: config.labels.readyForHuman,
-		numbers: new Set(target.issues),
-		readyLabel: config.labels.readyForAgent,
-	});
+	const { live } = loadQueueState();
 	const open = target.issues.filter((issue) => live.issues.get(issue)?.state !== "CLOSED");
 	const openList = open.map((issue) => `#${issue}`).join(", ");
 	if (open.length > 0) {
@@ -688,7 +684,8 @@ export async function runQueueLand(options: CliOptions, deps: LandDeps = {}): Pr
 		);
 	}
 
-	const target = resolveLandTarget(readQueueManifest(), name);
+	const { manifest } = loadQueueState();
+	const target = resolveLandTarget(manifest, name);
 	const run = deps.run ?? defaultRun;
 	if (options.landFinish === true) {
 		finishLand(options, target, run);

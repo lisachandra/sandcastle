@@ -27,13 +27,9 @@ import { cancellation } from "../cancel.js";
 import type { CliOptions } from "../cli.js";
 import type { AgentProfile } from "../config.js";
 import { config, io, logsDir } from "../runtime.js";
-import { inspectChainSequences } from "./chain.js";
-import { sequenceGateNames, unmetIntegrationGates } from "./gates.js";
-import { fetchLiveQueueState } from "./live.js";
-import { readQueueManifest, referencedIssues } from "./manifest.js";
+import { loadQueueState } from "./context.js";
 import { emitJson, emitText } from "./output.js";
 import { profileByName, profileForLane } from "./profile.js";
-import { computeQueueView } from "./render.js";
 import { selectNextBatch } from "./schedule.js";
 
 /** Tail of a failed lane's log echoed into the terminal. */
@@ -570,16 +566,7 @@ export async function runParallelPool(
 				break;
 			}
 
-			const manifest = readQueueManifest();
-			const live = fetchLiveQueueState({
-				humanLabel: config.labels.readyForHuman,
-				numbers: referencedIssues(manifest),
-				readyLabel: config.labels.readyForAgent,
-			});
-			const view = computeQueueView(manifest, live, {
-				gates: unmetIntegrationGates({ names: sequenceGateNames(manifest) }),
-			});
-			view.drift.push(...inspectChainSequences(manifest));
+			const { manifest, view } = loadQueueState();
 
 			const decision = selectNextBatch({
 				batch: options.integrationName,

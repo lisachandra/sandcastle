@@ -35,6 +35,7 @@ import { readRawQueueManifest } from "./migrate.js";
 import { emitJson } from "./output.js";
 import { publishQueueManifest, type QueueTransaction, transactQueueManifest } from "./persist.js";
 import { profileForLane } from "./profile.js";
+import { computeQueueView, type QueueView } from "./render.js";
 
 /** How one queue invocation prints. */
 export interface QueueOutput {
@@ -107,6 +108,58 @@ export interface QueueContext {
 }
 
 /**
+ * The derived queue state shared by every command that reads or validates the queue.
+ *
+ * @remarks
+ *   `loadQueueState` is the single place all queue state and drift sources are composed. Structural
+ *   and readiness drift comes from `computeQueueView`, gate reasons from `unmetIntegrationGates`, and
+ *   chain-containment drift from `inspectChainSequences`; a new drift source belongs here rather than
+ *   in individual commands.
+ */
+export interface QueueState {
+	live: LiveQueueState;
+	manifest: QueueManifest;
+	view: QueueView;
+}
+
+/** The four inputs to {@link loadQueueState}, structurally satisfied by a {@link QueueContext}. */
+export type QueueStateSources = Pick<
+	QueueContext,
+	"chainDrift" | "fetchLive" | "gates" | "readManifest"
+>;
+
+/** Default live fetch matching {@link createQueueContext}'s production wiring. */
+function defaultFetchLive(manifest: QueueManifest): LiveQueueState {
+	return fetchLiveQueueState({
+		humanLabel: config.labels.readyForHuman,
+		numbers: referencedIssues(manifest),
+		readyLabel: config.labels.readyForAgent,
+	});
+}
+
+/** Default gate evaluation matching {@link createQueueContext}'s production wiring. */
+function defaultGates(manifest: QueueManifest): ReadonlyMap<string, string> {
+	return unmetIntegrationGates({ names: sequenceGateNames(manifest) });
+}
+
+/**
+ * - Reads the manifest, fetches live state, evaluates gates, computes the view, and folds chain drift.
+ * - @param sources - Optional overrides for the four state sources; a context may be passed directly.
+ * - @returns The manifest, live GitHub state, and the complete view every consumer renders.
+ * - @remarks This is the one composition point for queue state and drift. Each source is consulted
+ *   exactly once per call, and `view.drift` includes both structural/readiness drift and chain breaks.
+ */
+export function loadQueueState(sources: Partial<QueueStateSources> = {}): QueueState {
+	const manifest = (sources.readManifest ?? readQueueManifest)();
+	const live = (sources.fetchLive ?? defaultFetchLive)(manifest);
+	const view = computeQueueView(manifest, live, {
+		gates: (sources.gates ?? defaultGates)(manifest),
+	});
+	view.drift.push(...(sources.chainDrift ?? inspectChainSequences)(manifest));
+	return { live, manifest, view };
+}
+
+/**
  * - Binds the real collaborators to one invocation.
  * - @param options - The parsed CLI options, whose `--json` decides where human lines go.
  * - @returns The context `runQueueCommand` threads into `commands.ts` and `ops.ts`.
@@ -119,13 +172,8 @@ export function createQueueContext(options: CliOptions): QueueContext {
 		chainDrift: (manifest) => inspectChainSequences(manifest),
 		enabled: (current) => current.queueEnabled ?? config.queue.enabled,
 		exit: (code) => io.exit(code),
-		fetchLive: (manifest) =>
-			fetchLiveQueueState({
-				humanLabel: config.labels.readyForHuman,
-				numbers: referencedIssues(manifest),
-				readyLabel: config.labels.readyForAgent,
-			}),
-		gates: (manifest) => unmetIntegrationGates({ names: sequenceGateNames(manifest) }),
+		fetchLive: defaultFetchLive,
+		gates: defaultGates,
 		lanes: () => {
 			const { parallel } = config.queue;
 			/*

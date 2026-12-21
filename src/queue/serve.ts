@@ -15,13 +15,12 @@ import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, resolve as pathResolve, sep } from "node:path";
 
-import { config, packageRoot } from "../runtime.js";
+import { packageRoot } from "../runtime.js";
 import { cmdQuote } from "../worktree.js";
-import { sequenceGateNames, unmetIntegrationGates } from "./gates.js";
+import { loadQueueState, type QueueContext } from "./context.js";
 import { buildQueueGraph } from "./graph.js";
-import { fetchLiveQueueState, resolveRepositoryIdentifiers } from "./live.js";
-import { readQueueManifest, referencedIssues } from "./manifest.js";
-import { computeQueueView, type QueueView } from "./render.js";
+import { resolveRepositoryIdentifiers } from "./live.js";
+import type { QueueView } from "./render.js";
 
 /** How long {@link startQueueServer} reuses a view before it asks `gh` again. */
 const viewCacheMs = 30_000;
@@ -42,23 +41,19 @@ const contentTypes: Record<string, string> = {
 };
 
 /**
- * - Builds the live queue view every queue command renders.
- * - @returns The manifest read live through `gh`, with the gate check folded in.
+ * - Builds the complete live queue view every queue command renders.
+ * - @param context - Optional state sources; defaults to the production binder.
+ * - @returns The manifest read live through `gh`, gates evaluated, and chain drift folded into the view.
  * - @remarks The page asks for the same view `queue list` prints, so a batch cannot read READY in one
  *   rendering and GATED in the other.
  */
-export function liveQueueView(): QueueView {
-	const manifest = readQueueManifest();
-	const live = fetchLiveQueueState({
-		humanLabel: config.labels.readyForHuman,
-		numbers: referencedIssues(manifest),
-		readyLabel: config.labels.readyForAgent,
-	});
-	const gates = unmetIntegrationGates({ names: sequenceGateNames(manifest) });
-	return computeQueueView(manifest, live, { gates });
+export function liveQueueView(context?: QueueContext): QueueView {
+	return loadQueueState(context).view;
 }
 
 export interface QueueServeOptions {
+	/** State sources for the default view builder; tests pass a fake context. */
+	context?: QueueContext;
 	/** Bind address; `127.0.0.1` keeps the queue off the LAN. */
 	host?: string;
 	/** Port to bind; `0` asks the OS for a free one, which is what the tests do. */
@@ -67,7 +62,7 @@ export interface QueueServeOptions {
 	repository?: { name: string; owner: string };
 	/** Directory holding the built page; defaults to `<package root>/dist/web`. */
 	staticDir?: string;
-	/** View builder seam; defaults to {@link liveQueueView}. */
+	/** View builder seam; defaults to `loadQueueState(options.context).view`. */
 	view?: () => QueueView;
 }
 
@@ -282,7 +277,7 @@ function defaultStaticDir(): string {
 export async function startQueueServer(options: QueueServeOptions = {}): Promise<QueueServer> {
 	const host = options.host ?? "127.0.0.1";
 	const staticDir = options.staticDir ?? defaultStaticDir();
-	const buildView = options.view ?? liveQueueView;
+	const buildView = options.view ?? (() => loadQueueState(options.context).view);
 	let cache: undefined | ViewCacheEntry;
 	/**
 	 * The port actually bound, which is not known until `listen` resolves: the tests pass `0`. The

@@ -36,16 +36,12 @@ import {
 import { integrationWorktreePath, readIntegrationManifest } from "../integration/manifest.js";
 import { resetIntegration } from "../integration/orchestrator.js";
 import { publishReviewedBackup } from "../reviewedBackup.js";
-import { config, integrationsDir, worktreePathForBranch } from "../runtime.js";
+import { integrationsDir, worktreePathForBranch } from "../runtime.js";
 import { isIssueApproved, isIssueComplete } from "../state.js";
 import { pruneWorktreeRegistrations, pushThenRemoveWorktree, removeWorktree } from "../worktree.js";
-import { fetchLiveQueueState, type LiveQueueState } from "./live.js";
-import {
-	locateIssue,
-	type QueueManifest,
-	readQueueManifest,
-	referencedIssues,
-} from "./manifest.js";
+import { loadQueueState } from "./context.js";
+import type { LiveQueueState } from "./live.js";
+import { locateIssue, type QueueManifest } from "./manifest.js";
 import { emitJson, emitText } from "./output.js";
 
 /** One issue worktree selected for removal. */
@@ -429,13 +425,8 @@ export function runQueueClean(options: CliOptions): void {
 		stale: options.cleanStale === true || options.cleanAll === true,
 	};
 
-	const manifest = readQueueManifest();
+	const { live, manifest } = loadQueueState();
 	assertBatchExists(manifest, selections.batch);
-	const live = fetchLiveQueueState({
-		humanLabel: config.labels.readyForHuman,
-		numbers: referencedIssues(manifest),
-		readyLabel: config.labels.readyForAgent,
-	});
 	const worktrees = registeredWorktrees();
 
 	const issue = selectIssueWorktrees({ live, manifest, selections, worktrees });

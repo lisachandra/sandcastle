@@ -25,19 +25,17 @@ import { config, io } from "../runtime.js";
 import { runSequentialIssues } from "../sequential.js";
 import { isIssueApproved, isIssueComplete } from "../state.js";
 import { applyBootstrap, proposeBootstrap } from "./bootstrap.js";
-import { inspectChainSequences } from "./chain.js";
-import { sequenceGateNames, unmetIntegrationGates } from "./gates.js";
+import { loadQueueState } from "./context.js";
 import { runQueueLand } from "./land.js";
 import { acquireDispatchLease, type LeaseHandle } from "./lease.js";
 import { fetchLiveQueueState, type LiveQueueState } from "./live.js";
 import { acquireQueueLock, batchLockName, runLockName } from "./lock.js";
-import { type QueueManifest, readQueueManifest, referencedIssues } from "./manifest.js";
+import { type QueueManifest, readQueueManifest } from "./manifest.js";
 import { clearAfterReferences, deleteSequence, removeIssue } from "./mutations.js";
 import { emitJson, emitText } from "./output.js";
 import { transactQueueManifest } from "./persist.js";
 import { isLaneChild, type PoolHooks, type PoolResult, runParallelPool } from "./pool.js";
 import { profileByName, profileForLane, resolveLaneAgents } from "./profile.js";
-import { computeQueueView } from "./render.js";
 import { pendingMembers, selectNextBatch, sequenceTail } from "./schedule.js";
 
 /**
@@ -810,12 +808,15 @@ async function runQueueLoop(
 			return { failures, nothingToRun: false };
 		}
 
-		const manifest = readQueueManifest();
-		const live = fetchLiveQueueState({
-			humanLabel: config.labels.readyForHuman,
-			numbers: referencedIssues(manifest),
-			readyLabel: config.labels.readyForAgent,
-		});
+		/*
+		 * One derivation folds gate reasons and chain containment into the view alongside structural
+		 * drift, so --require-clean and the warn-once path see exactly what `queue check` reports. The
+		 * injectable chain seam overrides only the chain walk until the executor moves onto
+		 * `QueueContext`.
+		 */
+		const { live, manifest, view } = loadQueueState(
+			chain === undefined ? {} : { chainDrift: chain },
+		);
 
 		/*
 		 * Once per invocation, and before anything is selected: a member GitHub has closed has landed,
@@ -831,22 +832,6 @@ async function runQueueLoop(
 				pruneClosed(options, closed);
 				continue;
 			}
-		}
-
-		const view = computeQueueView(manifest, live, {
-			gates: unmetIntegrationGates({ names: sequenceGateNames(manifest) }),
-		});
-
-		/*
-		 * Chain containment is git state, which `computeQueueView` (pure over the manifest and GitHub)
-		 * cannot see. A member branch that does not contain its predecessor's tip means the run order
-		 * moved underneath members that already ran — the breaks are appended to the same drift list,
-		 * so `--require-clean` refuses on them and the warn-once path reports them like any other
-		 * drift.
-		 */
-		const chainLines = (chain ?? inspectChainSequences)(manifest);
-		if (chainLines.length > 0) {
-			view.drift.push(...chainLines);
 		}
 
 		if (view.drift.length > 0) {
