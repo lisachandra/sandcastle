@@ -61,7 +61,7 @@ const originalIo = {
 	sleep: io.sleep,
 };
 
-const runnerOnlyEnvKeys = new Set(["SANDCASTLE_QUEUE_RUN_CHILD", "SANDCASTLE_MARKER_COMPLETED"]);
+const runnerOnlyEnvKeys = new Set(["SANDCASTLE_MARKER_COMPLETED", "SANDCASTLE_QUEUE_RUN_CHILD"]);
 
 /**
  * - Removes the runner-injected markers from this test process's environment.
