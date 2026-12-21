@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { describe, test } from "vitest";
 
 import { registerTestHooks } from "../test-helpers.js";
-import { applyBootstrap, proposeBootstrap, scopeOf } from "./bootstrap.js";
+import { integrationNamePattern } from "../integration/manifest.js";
+import { applyBootstrap, batchNameForScope, proposeBootstrap, scopeOf } from "./bootstrap.js";
 import type { LiveIssue, LiveQueueState } from "./live.js";
 import { emptyQueueManifest, type QueueManifest } from "./manifest.js";
 
@@ -47,6 +48,19 @@ describe("queue bootstrap proposal", () => {
 		assert.equal(scopeOf("feat(sandcastle): add queue run"), "sandcastle");
 		assert.equal(scopeOf("fix(ui/button): square corners"), "ui/button");
 		assert.equal(scopeOf("Chore without a scope"), "unscoped");
+	});
+
+	test("batchNameForScope derives a valid integration name from a scope with punctuation", () => {
+		assert.equal(scopeOf("fix(ui/button): square corners"), "ui/button");
+		assert.equal(batchNameForScope("ui/button"), "ui-button-work");
+		const title = "fix(ui/button.v2: layout): square corners";
+		assert.equal(scopeOf(title), "ui/button.v2: layout");
+		const derived = batchNameForScope(scopeOf(title));
+		assert.equal(derived, "ui-button.v2-layout-work");
+		assert.equal(integrationNamePattern.test(derived), true);
+		assert.equal(batchNameForScope("core"), "core-work");
+		assert.equal(batchNameForScope("ui-button-work"), "ui-button-work");
+		assert.equal(batchNameForScope("!!!"), "unscoped-work");
 	});
 
 	test("groups the backlog by scope, sorted by issue number", () => {

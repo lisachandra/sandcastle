@@ -16,7 +16,7 @@ import {
 	readQueueManifest,
 	writeQueueManifest,
 } from "./manifest.js";
-import { type QueueDispatch, type QueueLand, runQueueRun } from "./run.js";
+import { type QueueDispatch, type QueueLand, runQueueBootstrap, runQueueRun } from "./run.js";
 
 registerTestHooks();
 
@@ -220,6 +220,19 @@ function registeringFollowUp(): QueueDispatch {
 }
 
 describe("queue run dispatch", () => {
+	test("bootstrap --apply writes a manifest readQueueManifest accepts for a slash-scoped title", () => {
+		stage([], [makeIssue(5, { title: "fix(ui/button): square corners" })]);
+
+		runQueueBootstrap(parseArgs(["queue", "bootstrap", "--apply", "--model", "test-model"]));
+
+		const read = readQueueManifest(manifestPath);
+		assert.deepEqual(
+			read.sequences.map((sequence) => sequence.name),
+			["ui-button-work"],
+		);
+		assert.deepEqual(read.sequences[0]?.issues, ["5"]);
+	});
+
 	test("exits 1 without dispatching when no sequence is ready", async () => {
 		const { codes } = stage([], [makeIssue(5)]);
 

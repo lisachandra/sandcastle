@@ -40,6 +40,39 @@ function members(stub: QueueContextStub): ReadonlyArray<string> {
 }
 
 describe("queue ops", () => {
+	test("queue sequence and queue add refuse an invalid integration name before opening a transaction", () => {
+		const stub = fakeQueueContext(emptyQueueManifest());
+
+		assert.throws(
+			() => {
+				runQueueSequence(
+					parseArgs(["queue", "sequence", "--name", "bad/name", "--issues", "1"]),
+					stub.context,
+				);
+			},
+			/Invalid integration name "bad\/name"; use letters, numbers, \., _, or -/u,
+		);
+		assert.throws(
+			() => {
+				runQueueAdd(
+					parseArgs(["queue", "add", "--issue", "1", "--sequence", "bad/name"]),
+					stub.context,
+				);
+			},
+			/Invalid integration name "bad\/name"; use letters, numbers, \., _, or -/u,
+		);
+		assert.throws(
+			() => {
+				runQueueSequence(
+					parseArgs(["queue", "sequence", "--name", "bad/name", "--delete"]),
+					stub.context,
+				);
+			},
+			/Invalid integration name "bad\/name"/u,
+		);
+		assert.deepEqual(stub.fake.transactions, [], "the refusal is before the transaction");
+	});
+
 	test("queue add places an issue and reports the placement", () => {
 		const issue = uniqueIssue();
 		const stub = fakeQueueContext(withSequence(["100"]));

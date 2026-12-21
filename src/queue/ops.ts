@@ -14,6 +14,7 @@
 
 import type { CliOptions } from "../cli.js";
 import { currentSandcastleIssue } from "../git.js";
+import { assertIntegrationName } from "../integration/manifest.js";
 import { isIssueComplete, readState } from "../state.js";
 import type { QueueContext } from "./context.js";
 import type { LiveQueueState } from "./live.js";
@@ -53,6 +54,8 @@ export function runQueueAdd(options: CliOptions, context: QueueContext): void {
 	if (sequence === undefined || sequence === "") {
 		throw new Error("queue add requires --sequence <batch>");
 	}
+
+	assertIntegrationName(sequence);
 
 	/*
 	 * An agent registering a follow-up from inside a member worktree may anchor it only after its
@@ -112,6 +115,8 @@ export function runQueueSequence(options: CliOptions, context: QueueContext): vo
 	if (name === "") {
 		throw new Error("queue sequence requires --name <batch-name>");
 	}
+
+	assertIntegrationName(name);
 
 	if (options.queueDelete === true) {
 		context.transact(options, (manifest) => ({
