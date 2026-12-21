@@ -27,6 +27,7 @@ import {
 import { createQueueContext } from "./context.js";
 import type { LiveIssue, LiveQueueState } from "./live.js";
 import { emptyQueueManifest, type QueueManifest, writeQueueManifest } from "./manifest.js";
+import { fakeQueueContext, humanText } from "./test-helpers.js";
 
 registerTestHooks();
 
@@ -368,6 +369,32 @@ describe("queue clean command state", () => {
 			plan.issueWorktrees.map((entry) => ({ issue: entry.issue, reason: entry.reason })),
 			[{ issue: "5", reason: "closed" }],
 		);
+	});
+
+	test("queue clean asks the context to force-remove selected issue worktrees", () => {
+		const branch = "sandcastle/issue-705";
+		const path = worktreePathForBranch(branch);
+		const removals: Array<{ options?: { force?: boolean }; path: string }> = [];
+		const stub = fakeQueueContext(
+			manifest({ sequences: [{ issues: ["705"], name: "closed-work" }] }),
+			{
+				live: { issues: { "705": { state: "CLOSED" } } },
+				overrides: {
+					removeWorktree: (removedPath, options) => {
+						removals.push({
+							path: removedPath,
+							...(options === undefined ? {} : { options }),
+						});
+					},
+				},
+				worktrees: [{ branch, path }],
+			},
+		);
+
+		runQueueClean(parseArgs(["queue", "clean", "--closed"]), stub.context);
+
+		assert.deepEqual(removals, [{ options: { force: true }, path }]);
+		assert.match(humanText(stub.fake), /Removed #705 worktree \(closed\)/u);
 	});
 });
 

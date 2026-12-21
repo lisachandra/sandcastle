@@ -335,6 +335,25 @@ const defaultCleanRemovalCollaborators: CleanRemovalCollaborators = {
 	writeGroup,
 };
 
+/** Adapts the context to the removal helper, keeping the always-force removal contract. */
+function cleanRemovalCollaborators(context: QueueContext): CleanRemovalCollaborators {
+	return {
+		assertGroupCheckpoints: (group, phase) => context.assertGroupCheckpoints(group, phase),
+		gitTry: (args) => context.gitTry(args),
+		isIssueApproved: (issue) => context.isIssueApproved(issue),
+		isIssueComplete: (issue) => context.isIssueComplete(issue),
+		publishReviewedBackup: (head, branch, members) =>
+			context.publishReviewedBackup(head, branch, members),
+		pushThenRemoveWorktree: (branch, path) => context.pushThenRemoveWorktree(branch, path),
+		readGroup: (id) => context.readGroup(id),
+		removeWorktree: (path) => {
+			context.removeWorktree(path, { force: true });
+		},
+		worktreeBlocked: (path, force) => context.worktreeBlocked(path, force),
+		writeGroup: (group) => context.writeGroup(group),
+	};
+}
+
 /**
  * Removes one issue worktree, returning the line to report.
  *
@@ -498,8 +517,9 @@ export function runQueueClean(options: CliOptions, context: QueueContext): void 
 		return;
 	}
 
+	const removal = cleanRemovalCollaborators(context);
 	for (const candidate of plan.issueWorktrees) {
-		context.output.line(removeIssueWorktree(options, candidate, selections, context));
+		context.output.line(removeIssueWorktree(options, candidate, selections, removal));
 	}
 
 	for (const candidate of plan.integrations) {
