@@ -25,6 +25,7 @@ import {
 } from "node:fs";
 import { dirname, resolve as pathResolve, relative } from "node:path";
 
+import { cmdQuote } from "../assets/cmdQuote.mjs";
 import type { SetupOutput } from "./config.js";
 import { within } from "./containment.js";
 import {
@@ -468,17 +469,14 @@ export function pushThenRemoveWorktree(branch: string, worktreePath: string): vo
  * Quotes a path so `cmd.exe` cannot re-parse it into a second command.
  *
  * @remarks
- *   `execFileSync` is not a shell, but `cmd.exe` re-parses everything after `/c`. With a bare path,
- *   a directory whose name contains `&` splits the command and the remainder executes at the
- *   operator's privilege. Between double quotes those characters lose their meaning; `^` is the
- *   quoting character itself, so it is doubled and cannot escape the closing quote.
- * @param worktreePath - A directory path, which may contain `&`, `|`, `>`, or `^`.
- * @returns The path wrapped in double quotes, with every `^` doubled.
+ *   The implementation lives in `assets/cmdQuote.mjs` so the standalone zcode wrapper uses the same
+ *   rule. `cmd.exe` re-parses everything after `/c`: with a bare path, a directory whose name
+ *   contains `&` splits the command and the remainder executes at the operator's privilege. Between
+ *   double quotes those characters lose their meaning; `^` is the quoting character itself, so it is
+ *   doubled and cannot escape the closing quote.
  * @internal
  */
-export function cmdQuote(worktreePath: string): string {
-	return `"${worktreePath.replace(/\^/gu, "^^")}"`;
-}
+export { cmdQuote };
 
 /**
  * The argv handed to `cmd.exe` for a `rmdir /s /q`.

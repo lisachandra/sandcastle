@@ -9,7 +9,8 @@ import type { QueueGraph } from "./graph.js";
 import type { LiveIssue, LiveQueueState } from "./live.js";
 import { emptyQueueManifest } from "./manifest.js";
 import { computeQueueView, type QueueView } from "./render.js";
-import { type QueueServer, startQueueServer } from "./serve.js";
+import { browserLauncher, type QueueServer, startQueueServer } from "./serve.js";
+import { cmdQuote } from "../worktree.js";
 
 registerTestHooks();
 
@@ -195,6 +196,22 @@ describe("queue serve", () => {
 				"`..` in a URL serves the page, never the file it names",
 			);
 		});
+	});
+
+	test("should pass a hostile --host URL to cmd /c start as one quoted argument", () => {
+		const url = "http://127.0.0.1&calc:4321/";
+		const launcher = browserLauncher(url, "win32");
+
+		assert.equal(launcher.command, "cmd");
+		assert.deepEqual(launcher.args, ["/c", "start", "", cmdQuote(url)]);
+		assert.equal(
+			launcher.args.some((argument) => argument === url),
+			false,
+			"the bare URL appears nowhere in the argv",
+		);
+		assert.equal(launcher.args[2], "", "the empty title keeps `start` from consuming the URL");
+		assert.deepEqual(browserLauncher(url, "darwin"), { args: [url], command: "open" });
+		assert.deepEqual(browserLauncher(url, "linux"), { args: [url], command: "xdg-open" });
 	});
 
 	test("a bundle that was never built answers with the build hint, not a stack trace", async () => {

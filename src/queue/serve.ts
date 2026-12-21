@@ -16,6 +16,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { extname, join, resolve as pathResolve, sep } from "node:path";
 
 import { config, packageRoot } from "../runtime.js";
+import { cmdQuote } from "../worktree.js";
 import { sequenceGateNames, unmetIntegrationGates } from "./gates.js";
 import { buildQueueGraph } from "./graph.js";
 import { fetchLiveQueueState, resolveRepositoryIdentifiers } from "./live.js";
@@ -100,14 +101,25 @@ export function openBrowser(url: string): void {
 	spawn(command, args, { detached: true, stdio: "ignore" }).unref();
 }
 
-/** `cmd /c start` on Windows, `open` on macOS, `xdg-open` everywhere else. */
-function browserLauncher(url: string): { args: Array<string>; command: string } {
-	if (process.platform === "win32") {
-		/* The empty string is the window title `start` would otherwise consume the URL as. */
-		return { args: ["/c", "start", "", url], command: "cmd" };
+/**
+ * - Builds the command and arguments that open a URL in the platform's default browser.
+ * - @param url - The page to open.
+ * - @param platform - Host platform; defaults to `process.platform`.
+ * - @returns The launcher command and arguments.
+ * - @remarks On Windows `cmd /c start` re-parses the URL, so the shared {@link cmdQuote} wraps it
+ *   as one word; the empty title argument stays in position 2 so `start` does not consume the URL
+ *   as its window title.
+ * @internal
+ */
+export function browserLauncher(
+	url: string,
+	platform: NodeJS.Platform = process.platform,
+): { args: Array<string>; command: string } {
+	if (platform === "win32") {
+		return { args: ["/c", "start", "", cmdQuote(url)], command: "cmd" };
 	}
 
-	return process.platform === "darwin"
+	return platform === "darwin"
 		? { args: [url], command: "open" }
 		: { args: [url], command: "xdg-open" };
 }

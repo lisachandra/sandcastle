@@ -110,13 +110,15 @@ const topics = {
 		flags: [
 			"--format <mermaid|json|ascii>  Rendering to print; Mermaid by default",
 			"--expand-issues          Draw each batch as a subgraph of its member issues",
-			"--write <path>           Write the Markdown page instead of printing",
+			"--write <path>           Write the Markdown page inside the current repository",
+			"                         (paths outside it are refused)",
 			"--comment <n>            Post or update the sticky graph comment on issue n",
 		],
 		notes: [
 			"Read-only: the only view that shows run order, gate kind, and rule edges together.",
 			"Mermaid renders natively on GitHub, and --write output carries no timestamp, so a committed",
-			"copy can be diffed for schedule drift.",
+			"copy can be diffed for schedule drift. --write only writes inside the current repository;",
+			"paths outside it are refused.",
 			"--comment finds its previous comment by marker and PATCHes it, keeping one graph per issue.",
 		],
 		usage: [

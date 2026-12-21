@@ -86,6 +86,20 @@ describe("help topics", () => {
 		assert.doesNotMatch(text, /Sequential issue workflow/u);
 	});
 
+	test("should state that queue graph --write only writes inside the repository", () => {
+		const graph = capture(() => {
+			printHelp("graph");
+		});
+		assert.match(graph, /--write <path>.*inside the current repository/u);
+		assert.match(graph, /outside it are refused/u);
+
+		const global = capture(() => {
+			printHelp();
+		});
+		assert.match(global, /--write publishes the Markdown page inside the current repository/u);
+		assert.match(global, /outside it are refused/u);
+	});
+
 	test("the global index still prints when no topic is known", () => {
 		const text = capture(() => {
 			printHelp(helpTopicKey(parseArgs(["--help"])));

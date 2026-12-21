@@ -11,11 +11,8 @@
  * live state and assert the printed line, the exit code, and the manifest it asked to write.
  */
 
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, resolve as pathResolve } from "node:path";
-
 import type { CliOptions } from "../cli.js";
-import { config, repoRoot } from "../runtime.js";
+import { config } from "../runtime.js";
 import { runQueueCancel } from "./cancel.js";
 import { runQueueClean } from "./clean.js";
 import { upsertGraphComment } from "./comment.js";
@@ -26,6 +23,7 @@ import {
 	renderQueueMarkdown,
 	renderQueueMermaid,
 } from "./graph.js";
+import { writeGraphPage } from "./graph-write.js";
 import { runQueueLand } from "./land.js";
 import {
 	runQueueAdd,
@@ -257,14 +255,6 @@ function graphFormat(options: CliOptions): "json" | "ascii" | "mermaid" {
 	}
 
 	return options.jsonOut ? "json" : "mermaid";
-}
-
-/** Writes the Markdown page, creating the directory a `--write docs/...` path needs. */
-function writeGraphPage(path: string, contents: string): string {
-	const target = pathResolve(repoRoot, path);
-	mkdirSync(dirname(target), { recursive: true });
-	writeFileSync(target, contents, "utf-8");
-	return target;
 }
 
 /**

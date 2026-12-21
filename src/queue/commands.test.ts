@@ -13,10 +13,15 @@
  */
 
 import assert from "node:assert/strict";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { describe, test, vi } from "vitest";
 
 import { parseArgs } from "../cli.js";
+import { repoRoot } from "../runtime.js";
+import { tmpRoot } from "../test-helpers.js";
 import { runQueueCommand } from "./commands.js";
+import { writeGraphPage } from "./graph-write.js";
 import { emptyQueueManifest, type QueueManifest } from "./manifest.js";
 import { fakeQueueContext, humanText, problemText, StopSignal } from "./test-helpers.js";
 
@@ -284,5 +289,43 @@ describe("queue graph", () => {
 			mermaid.includes('subgraph rank_0["rank 1 · A lane 1 sonnet, B lane 2 flash"]'),
 			mermaid,
 		);
+	});
+
+	test("should refuse queue graph --write outside the repository before creating directories", () => {
+		const outsideRoot = join(repoRoot, "..", "sandcastle-graph-outside-test");
+		const outside = join(outsideRoot, "nested", "outside.md");
+		rmSync(outsideRoot, { force: true, recursive: true });
+		const stub = fakeQueueContext(parallelManifest(), {
+			live: { issues: { 10: {}, 11: {} } },
+		});
+
+		try {
+			assert.throws(
+				() => {
+					runQueueCommand(parseArgs(["queue", "graph", "--write", outside]), stub.context);
+				},
+				/Refusing to touch queue graph page .*: it is not inside/u,
+			);
+			assert.equal(
+				existsSync(outsideRoot),
+				false,
+				"the refusal happens before mkdirSync creates anything",
+			);
+		} finally {
+			rmSync(outsideRoot, { force: true, recursive: true });
+		}
+	});
+
+	test("writes a queue graph page under the repository root", () => {
+		const root = join(tmpRoot, "graph-write-root");
+		rmSync(root, { force: true, recursive: true });
+		try {
+			const target = writeGraphPage("docs/queue.md", "# Queue\n", root);
+
+			assert.equal(target, join(root, "docs", "queue.md"));
+			assert.equal(readFileSync(target, "utf-8"), "# Queue\n");
+		} finally {
+			rmSync(root, { force: true, recursive: true });
+		}
 	});
 });
