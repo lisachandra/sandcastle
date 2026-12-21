@@ -17,15 +17,20 @@ import { afterEach, beforeEach } from "vitest";
 import { cancellation } from "./cancel.js";
 import { loadConfig, type ResolvedSandcastleConfig } from "./config.js";
 import { issueBranch } from "./git.js";
-import { applyConfig, config, io } from "./runtime.js";
+import { applyConfig, config, io, stateRoot } from "./runtime.js";
 import type { PhaseState, PhaseStatus, ReviewVerdict } from "./types.js";
 
 export const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const tmpRoot = join(repositoryRoot, ".tmp", "sandcastle-tests");
-export const plansDir = join(repositoryRoot, ".sandcastle", "plans");
-export const stateDir = join(repositoryRoot, ".sandcastle", "state");
-export const integrationsDir = join(repositoryRoot, ".sandcastle", "integrations");
-export const markersDir = join(repositoryRoot, ".sandcastle", "markers");
+/*
+ * Shared runner state lives in the checkout that owns the run, which is the primary checkout when
+ * tests execute from a linked worktree — the same root `runtime.ts` resolves its state directories
+ * against.
+ */
+export const plansDir = join(stateRoot, ".sandcastle", "plans");
+export const stateDir = join(stateRoot, ".sandcastle", "state");
+export const integrationsDir = join(stateRoot, ".sandcastle", "integrations");
+export const markersDir = join(stateRoot, ".sandcastle", "markers");
 
 /**
  * Snapshot of package defaults so tests see clean defaults even when the repo's own
