@@ -15,6 +15,7 @@ import { integrationBranch } from "../integration/manifest.js";
 import type { LiveIssue } from "./live.js";
 import type { QueueManifest } from "./manifest.js";
 import type { QueueSequenceView, QueueView } from "./render.js";
+import { sanitizeQueueView } from "./sanitize.js";
 
 /** Node lifecycle. `landed` refines the view's GATED for a batch whose members have all closed. */
 export type QueueGraphNodeStatus = "EMPTY" | "GATED" | "READY" | "landed";
@@ -387,11 +388,16 @@ function ruleEdges(
  *   ```
  */
 export function buildQueueGraph(view: QueueView, options: QueueGraphOptions): QueueGraph {
-	const nodes = view.sequences.map((sequence) => nodeFor(sequence));
+	/*
+	 * `computeQueueView` already sanitizes, but a direct graph caller must not be able to leak
+	 * control characters into the shared payload or any renderer derived from it.
+	 */
+	const safe = sanitizeQueueView(view);
+	const nodes = safe.sequences.map((sequence) => nodeFor(sequence));
 	const edges = [
 		...orderEdges(nodes),
 		...gateEdges(nodes),
-		...ruleEdges(nodes, view.rules),
+		...ruleEdges(nodes, safe.rules),
 		...blockerEdges(nodes),
 	];
 	const graph: QueueGraph = {
@@ -399,8 +405,8 @@ export function buildQueueGraph(view: QueueView, options: QueueGraphOptions): Qu
 		generatedAt: options.generatedAt,
 		nodes,
 		repository: options.repository,
-		rules: view.rules,
-		updated: view.updated,
+		rules: safe.rules,
+		updated: safe.updated,
 	};
 	const lanes = laneSection(nodes, edges, options);
 	if (lanes !== undefined) {

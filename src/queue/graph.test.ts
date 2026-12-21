@@ -18,6 +18,13 @@ import { computeQueueView } from "./render.js";
 
 registerTestHooks();
 
+function hasControlCharacter(text: string): boolean {
+	return [...text].some((character) => {
+		const code = character.codePointAt(0) ?? 0;
+		return (code < 32 && code !== 10) || (code >= 127 && code <= 159);
+	});
+}
+
 function issue(number: string, overrides: Partial<LiveIssue> = {}): LiveIssue {
 	return {
 		doubleState: false,
@@ -294,6 +301,67 @@ describe("queue graph renderings", () => {
 			mermaid.includes("V ==>|R2 #123;types#125; seam renames #124; 292 reads it| C4"),
 			mermaid,
 		);
+	});
+
+	test("Mermaid escaping keeps its metacharacter entities after control-character stripping", () => {
+		const hostile = "\u001b\u009b\u007f\t\r";
+		const graph = graphFor(
+			{
+				sequences: [
+					{
+						issues: ["1"],
+						name: "V",
+						roles: { "1": `Role ${hostile}"r" {z} | <a> & b` },
+						title: `Batch ${hostile}"b" {y} | <x> & c`,
+					},
+					{ issues: ["2"], name: "C4" },
+				],
+				serialized: [
+					{
+						issues: ["1", "2"],
+						name: "R2",
+						reason: `Reason ${hostile}"q" {types} | <x> & y`,
+					},
+				],
+			},
+			live(issue("1", { title: `Title ${hostile}"t" {brace} | <angle> & amp` }), issue("2")),
+		);
+		const clean = graphFor(
+			{
+				sequences: [
+					{
+						issues: ["1"],
+						name: "V",
+						roles: { "1": 'Role "r" {z} | <a> & b' },
+						title: 'Batch "b" {y} | <x> & c',
+					},
+					{ issues: ["2"], name: "C4" },
+				],
+				serialized: [
+					{
+						issues: ["1", "2"],
+						name: "R2",
+						reason: 'Reason "q" {types} | <x> & y',
+					},
+				],
+			},
+			live(issue("1", { title: 'Title "t" {brace} | <angle> & amp' }), issue("2")),
+		);
+
+		const mermaid = renderQueueMermaid(graph, { issues: true });
+		assert.equal(
+			mermaid,
+			renderQueueMermaid(clean, { issues: true }),
+			"stripping controls leaves Mermaid escaping identical",
+		);
+		assert.equal(hasControlCharacter(mermaid), false);
+		for (const entity of ["#quot;", "#123;", "#125;", "#124;", "#lt;", "#gt;", "#amp;"]) {
+			assert.ok(mermaid.includes(entity), `Mermaid output keeps ${entity}`);
+		}
+
+		const markdown = renderQueueMarkdown(graph, { issues: true });
+		assert.equal(hasControlCharacter(markdown), false);
+		assert.ok(markdown.includes("#quot;"));
 	});
 
 	test("--issues expands a batch into its members and chains them in run order", () => {

@@ -121,13 +121,51 @@ export function duplicateSequenceNames(sequences: ReadonlyArray<{ name: string }
 	return [...duplicates];
 }
 
-function firstIssueMessage(error: z.ZodError): string {
+function valueAtPath(raw: unknown, path: ReadonlyArray<PropertyKey>): unknown {
+	let current = raw;
+	for (const key of path) {
+		if (typeof current !== "object" || current === null) {
+			return undefined;
+		}
+
+		current = Reflect.get(current, key);
+	}
+
+	return current;
+}
+
+function firstIssueMessage(error: z.ZodError, raw?: unknown): string {
 	const issue = error.issues[0];
 	if (issue === undefined) {
 		return "unknown schema error";
 	}
 
-	return `${issue.path.join(".") || "(root)"}: ${issue.message}`;
+	const field = issue.path.join(".") || "(root)";
+	if (raw === undefined) {
+		return `${field}: ${issue.message}`;
+	}
+
+	const value = valueAtPath(raw, issue.path);
+	const rendered = value === undefined ? "" : ` (${JSON.stringify(value) ?? String(value)})`;
+	return `${field}${rendered}: ${issue.message}`;
+}
+
+function parseQueueManifest(raw: unknown, path: string, includeValue = false): QueueManifest {
+	const parsed = queueManifestSchema.safeParse(raw);
+	if (!parsed.success) {
+		throw new Error(
+			`Queue manifest at ${path} is invalid: ${firstIssueMessage(parsed.error, includeValue ? raw : undefined)}`,
+		);
+	}
+
+	const duplicates = duplicateSequenceNames(parsed.data.sequences);
+	if (duplicates.length > 0) {
+		throw new Error(
+			`Queue manifest at ${path} repeats batch name(s): ${duplicates.join(", ")}. A batch name is an integration; fold the duplicates into one batch.`,
+		);
+	}
+
+	return parsed.data;
 }
 
 /** Names a batch waits on that no batch produces; the drift `queue check` reports. */
@@ -191,19 +229,7 @@ export function readQueueManifest(path: string = queueManifestPath()): QueueMani
 		return readVersionTwoManifest(raw, path);
 	}
 
-	const parsed = queueManifestSchema.safeParse(raw);
-	if (!parsed.success) {
-		throw new Error(`Queue manifest at ${path} is invalid: ${firstIssueMessage(parsed.error)}`);
-	}
-
-	const duplicates = duplicateSequenceNames(parsed.data.sequences);
-	if (duplicates.length > 0) {
-		throw new Error(
-			`Queue manifest at ${path} repeats batch name(s): ${duplicates.join(", ")}. A batch name is an integration; fold the duplicates into one batch.`,
-		);
-	}
-
-	return parsed.data;
+	return parseQueueManifest(raw, path);
 }
 
 /** A v2 entry, which only matters here so a refusal can name the issue it could not place. */
@@ -234,19 +260,7 @@ function readVersionTwoManifest(raw: unknown, path: string): QueueManifest {
 	}
 
 	const { version: _version, ...rest } = raw as Record<string, unknown>;
-	const parsed = queueManifestSchema.safeParse({ ...rest, version: queueManifestVersion });
-	if (!parsed.success) {
-		throw new Error(`Queue manifest at ${path} is invalid: ${firstIssueMessage(parsed.error)}`);
-	}
-
-	const duplicates = duplicateSequenceNames(parsed.data.sequences);
-	if (duplicates.length > 0) {
-		throw new Error(
-			`Queue manifest at ${path} repeats batch name(s): ${duplicates.join(", ")}. A batch name is an integration; fold the duplicates into one batch.`,
-		);
-	}
-
-	return parsed.data;
+	return parseQueueManifest({ ...rest, version: queueManifestVersion }, path);
 }
 
 /**
@@ -281,13 +295,14 @@ export function writeQueueManifest(
 	path: string = queueManifestPath(),
 ): void {
 	const stamped: QueueManifest = { ...manifest, updatedAt: new Date().toISOString() };
+	const validated = parseQueueManifest(stamped, path, true);
 	mkdirSync(dirname(path), { recursive: true });
 	/*
 	 * Write-then-rename: a concurrent `queue list` must never read a half-written manifest, and a
 	 * crash between the two calls leaves the previous manifest intact instead of a truncated one.
 	 */
 	const temporary = `${path}.tmp-${String(process.pid)}`;
-	writeFileSync(temporary, `${JSON.stringify(stamped, null, "\t")}\n`, "utf-8");
+	writeFileSync(temporary, `${JSON.stringify(validated, null, "\t")}\n`, "utf-8");
 	renameSync(temporary, path);
 }
 

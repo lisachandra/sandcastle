@@ -15,12 +15,12 @@ import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, resolve as pathResolve, sep } from "node:path";
 
-import { config, packageRoot } from "../runtime.js";
-import { sequenceGateNames, unmetIntegrationGates } from "./gates.js";
+import { packageRoot } from "../runtime.js";
+import { cmdQuote } from "../worktree.js";
+import { loadQueueState, type QueueContext } from "./context.js";
 import { buildQueueGraph } from "./graph.js";
-import { fetchLiveQueueState, resolveRepositoryIdentifiers } from "./live.js";
-import { readQueueManifest, referencedIssues } from "./manifest.js";
-import { computeQueueView, type QueueView } from "./render.js";
+import { resolveRepositoryIdentifiers } from "./live.js";
+import type { QueueView } from "./render.js";
 
 /** How long {@link startQueueServer} reuses a view before it asks `gh` again. */
 const viewCacheMs = 30_000;
@@ -40,24 +40,9 @@ const contentTypes: Record<string, string> = {
 	".woff2": "font/woff2",
 };
 
-/**
- * - Builds the live queue view every queue command renders.
- * - @returns The manifest read live through `gh`, with the gate check folded in.
- * - @remarks The page asks for the same view `queue list` prints, so a batch cannot read READY in one
- *   rendering and GATED in the other.
- */
-export function liveQueueView(): QueueView {
-	const manifest = readQueueManifest();
-	const live = fetchLiveQueueState({
-		humanLabel: config.labels.readyForHuman,
-		numbers: referencedIssues(manifest),
-		readyLabel: config.labels.readyForAgent,
-	});
-	const gates = unmetIntegrationGates({ names: sequenceGateNames(manifest) });
-	return computeQueueView(manifest, live, { gates });
-}
-
 export interface QueueServeOptions {
+	/** State sources for the default view builder; tests pass a fake context. */
+	context?: QueueContext;
 	/** Bind address; `127.0.0.1` keeps the queue off the LAN. */
 	host?: string;
 	/** Port to bind; `0` asks the OS for a free one, which is what the tests do. */
@@ -66,7 +51,7 @@ export interface QueueServeOptions {
 	repository?: { name: string; owner: string };
 	/** Directory holding the built page; defaults to `<package root>/dist/web`. */
 	staticDir?: string;
-	/** View builder seam; defaults to {@link liveQueueView}. */
+	/** View builder seam; defaults to `loadQueueState(options.context).view`. */
 	view?: () => QueueView;
 }
 
@@ -100,14 +85,26 @@ export function openBrowser(url: string): void {
 	spawn(command, args, { detached: true, stdio: "ignore" }).unref();
 }
 
-/** `cmd /c start` on Windows, `open` on macOS, `xdg-open` everywhere else. */
-function browserLauncher(url: string): { args: Array<string>; command: string } {
-	if (process.platform === "win32") {
-		/* The empty string is the window title `start` would otherwise consume the URL as. */
-		return { args: ["/c", "start", "", url], command: "cmd" };
+/**
+ * - Builds the command and arguments that open a URL in the platform's default browser.
+ * - @param url - The page to open.
+ * - @param platform - Host platform; defaults to `process.platform`.
+ * - @returns The launcher command and arguments.
+ * - @remarks On Windows `cmd /c start` re-parses the URL, so the shared {@link cmdQuote} wraps it as
+ *   one word; the empty title argument stays in position 2 so `start` does not consume the URL as
+ *   its window title.
+ *
+ * @internal
+ */
+export function browserLauncher(
+	url: string,
+	platform: NodeJS.Platform = process.platform,
+): { args: Array<string>; command: string } {
+	if (platform === "win32") {
+		return { args: ["/c", "start", "", cmdQuote(url)], command: "cmd" };
 	}
 
-	return process.platform === "darwin"
+	return platform === "darwin"
 		? { args: [url], command: "open" }
 		: { args: [url], command: "xdg-open" };
 }
@@ -270,7 +267,7 @@ function defaultStaticDir(): string {
 export async function startQueueServer(options: QueueServeOptions = {}): Promise<QueueServer> {
 	const host = options.host ?? "127.0.0.1";
 	const staticDir = options.staticDir ?? defaultStaticDir();
-	const buildView = options.view ?? liveQueueView;
+	const buildView = options.view ?? (() => loadQueueState(options.context).view);
 	let cache: undefined | ViewCacheEntry;
 	/**
 	 * The port actually bound, which is not known until `listen` resolves: the tests pass `0`. The

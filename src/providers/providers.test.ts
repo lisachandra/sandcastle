@@ -1,127 +1,159 @@
 import assert from "node:assert/strict";
 import { describe, test } from "vitest";
 
+import { createAgent } from "../agent.js";
 import { io } from "../runtime.js";
 import { registerTestHooks } from "../test-helpers.js";
-import { claudeCodeProvider } from "./claude-code.js";
-import { codexProvider } from "./codex.js";
-import { copilotProvider } from "./copilot.js";
-import { cursorProvider } from "./cursor.js";
-import { opencodeProvider } from "./opencode.js";
-import { piProvider } from "./pi.js";
+import type { AgentBackend } from "../types.js";
+import { upstreamBackends } from "./upstream.js";
 
 registerTestHooks();
 
-describe("provider adapters", () => {
-	/*
-	 * Session capture is left at upstream's default for the three backends that can resume.
-	 * Disabling it was what kept their ids out of the store, so every retry started a fresh
-	 * conversation exactly when the provider was flakiest. The assertion is "the option is absent",
-	 * not "it is true": upstream defaults it to `true` for all three, and restating it here would
-	 * make this file a second place that has to agree.
-	 */
-	test("piProvider caps max effort to xhigh and leaves session capture at upstream's default", () => {
-		let received: undefined | { captureSessions?: boolean; thinking: string };
-		io.pi = ((_model: string, options?: { captureSessions?: boolean; thinking?: string }) => {
-			received = options as { captureSessions?: boolean; thinking: string };
-			return {
-				buildPrintCommand: () => ({ command: "stub", stdin: "p" }),
-				captureSessions: false,
-				env: {},
-				name: "pi:stub",
-				parseStreamLine: () => [],
-			};
-		}) as unknown as typeof io.pi;
+const MARKER = "C:/sandcastle/markers/1.design.completed";
 
-		piProvider("m", "max");
-		assert.deepEqual(received, { thinking: "xhigh" });
+function words(command: string): Array<string> {
+	return command.split(" ").map((word) => word.replaceAll(/^'|'$/g, ""));
+}
+
+/** The argv the marker wrapper hands to `bash -c`, decoded the same way as `resume-flags.test.ts`. */
+function wrapperArgv(command: string): Array<string> {
+	const separator = "'--' ";
+	const start = command.indexOf(separator);
+	assert.notEqual(start, -1, `no '--' before the inner command in ${command}`);
+	const quoted = command.slice(start + separator.length);
+	assert.ok(
+		quoted.startsWith("'") && quoted.endsWith("'"),
+		`unquoted inner command in ${command}`,
+	);
+	const unescaped = quoted.slice(1, -1).replaceAll(String.raw`'\''`, "'");
+	return words(unescaped);
+}
+
+function valueOf(argv: Array<string>, flag: string): string | undefined {
+	const index = argv.indexOf(flag);
+	return index === -1 ? undefined : argv[index + 1];
+}
+
+describe("upstream provider table", () => {
+	test("the upstream table maps each backend's effort and unsupported-effort warning", () => {
+		assert.deepEqual(upstreamBackends["claude-code"].resolveEffort("max"), { effort: "max" });
+		assert.deepEqual(upstreamBackends["claude-code"].resolveEffort("low"), { effort: "low" });
+
+		assert.deepEqual(upstreamBackends.codex.resolveEffort("max"), {
+			effort: "xhigh",
+			warning:
+				'  ⚠ Effort "max" is not supported by codex; using "xhigh" (highest supported).',
+		});
+		assert.deepEqual(upstreamBackends.codex.resolveEffort("xhigh"), { effort: "xhigh" });
+
+		assert.deepEqual(upstreamBackends.pi.resolveEffort("max"), {
+			effort: "xhigh",
+			warning: '  ⚠ Effort "max" is not supported by pi; using "xhigh" (highest supported).',
+		});
+		assert.deepEqual(upstreamBackends.pi.resolveEffort("high"), { effort: "high" });
+
+		assert.deepEqual(upstreamBackends.copilot.resolveEffort("low"), { effort: "low" });
+		assert.deepEqual(upstreamBackends.copilot.resolveEffort("medium"), { effort: "medium" });
+		assert.deepEqual(upstreamBackends.copilot.resolveEffort("high"), { effort: "high" });
+		assert.deepEqual(upstreamBackends.copilot.resolveEffort("xhigh"), {
+			effort: "high",
+			warning:
+				'  ⚠ Effort "xhigh" is not supported by copilot; using "high" (highest supported).',
+		});
+		assert.deepEqual(upstreamBackends.copilot.resolveEffort("max"), {
+			effort: "high",
+			warning:
+				'  ⚠ Effort "max" is not supported by copilot; using "high" (highest supported).',
+		});
+
+		assert.deepEqual(upstreamBackends.cursor.resolveEffort("max"), {
+			warning: '  ⚠ Effort "max" is not supported by cursor; ignoring.',
+		});
+		assert.deepEqual(upstreamBackends.cursor.resolveEffort("low"), {
+			warning: '  ⚠ Effort "low" is not supported by cursor; ignoring.',
+		});
+		assert.deepEqual(upstreamBackends.opencode.resolveEffort("max"), {
+			warning: '  ⚠ Effort "max" is not supported by opencode; ignoring.',
+		});
+		assert.deepEqual(upstreamBackends.opencode.resolveEffort("low"), {
+			warning: '  ⚠ Effort "low" is not supported by opencode; ignoring.',
+		});
 	});
 
-	test("codexProvider caps max effort to xhigh and leaves session capture at upstream's default", () => {
-		let received: undefined | { captureSessions?: boolean; effort: string };
-		io.codex = ((_model: string, options?: { captureSessions?: boolean; effort?: string }) => {
-			received = options as { captureSessions?: boolean; effort: string };
+	test("the upstream table builds each provider with the right effort option shape and leaves session capture at upstream's default", () => {
+		const received: Array<{ backend: string; model: string; options: unknown }> = [];
+		const recorder = (backend: string) => (model: string, options?: unknown) => {
+			received.push({ backend, model, options });
 			return {
 				buildPrintCommand: () => ({ command: "stub", stdin: "p" }),
 				captureSessions: false,
 				env: {},
-				name: "codex:stub",
+				name: `${backend}:stub`,
 				parseStreamLine: () => [],
 			};
-		}) as unknown as typeof io.codex;
+		};
 
-		codexProvider("m", "xhigh");
-		assert.deepEqual(received, { effort: "xhigh" });
+		io.claudeCode = recorder("claude-code") as unknown as typeof io.claudeCode;
+		io.codex = recorder("codex") as unknown as typeof io.codex;
+		io.copilot = recorder("copilot") as unknown as typeof io.copilot;
+		io.cursor = recorder("cursor") as unknown as typeof io.cursor;
+		io.opencode = recorder("opencode") as unknown as typeof io.opencode;
+		io.pi = recorder("pi") as unknown as typeof io.pi;
+
+		upstreamBackends["claude-code"].provider("claude-model", "max");
+		upstreamBackends.codex.provider("codex-model", "xhigh");
+		upstreamBackends.copilot.provider("copilot-model", "high");
+		upstreamBackends.cursor.provider("cursor-model", "max");
+		upstreamBackends.opencode.provider("opencode-model", "max");
+		upstreamBackends.pi.provider("pi-model", "xhigh");
+
+		assert.deepEqual(received, [
+			{ backend: "claude-code", model: "claude-model", options: { effort: "max" } },
+			{ backend: "codex", model: "codex-model", options: { effort: "xhigh" } },
+			{ backend: "copilot", model: "copilot-model", options: { effort: "high" } },
+			{ backend: "cursor", model: "cursor-model", options: {} },
+			{ backend: "opencode", model: "opencode-model", options: {} },
+			{ backend: "pi", model: "pi-model", options: { thinking: "xhigh" } },
+		]);
 	});
 
-	test("copilotProvider maps effort to its supported range", () => {
-		let receivedEffort: string | undefined;
-		io.copilot = ((_model: string, options?: { effort?: string }) => {
-			receivedEffort = options?.effort;
-			return {
-				buildPrintCommand: () => ({ command: "stub", stdin: "p" }),
-				captureSessions: false,
-				env: {},
-				name: "copilot",
-				parseStreamLine: () => [],
-			};
-		}) as unknown as typeof io.copilot;
+	test("createAgent composes each upstream backend's effort argv from the table", () => {
+		const argvFor = (backend: AgentBackend, effort = "max"): Array<string> =>
+			wrapperArgv(
+				createAgent(backend, "m", effort, MARKER).buildPrintCommand({
+					dangerouslySkipPermissions: false,
+					prompt: "p",
+				}).command,
+			);
 
-		copilotProvider("m", "max");
-		assert.equal(receivedEffort, "high");
-		copilotProvider("m", "low");
-		assert.equal(receivedEffort, "low");
-	});
+		const warnings: Array<string> = [];
+		const originalWarn = console.warn;
+		console.warn = (...args: Array<unknown>) => {
+			warnings.push(args.map(String).join(" "));
+		};
 
-	test("cursorProvider and opencodeProvider ignore effort and pass empty args", () => {
-		let cursorArgs: unknown;
-		io.cursor = ((model: string, options: unknown) => {
-			cursorArgs = { model, options };
-			return {
-				buildPrintCommand: () => ({ command: "stub", stdin: "p" }),
-				captureSessions: false,
-				env: {},
-				name: "cursor",
-				parseStreamLine: () => [],
-			};
-		}) as unknown as typeof io.cursor;
+		try {
+			assert.equal(valueOf(argvFor("claude-code"), "--effort"), "max");
+			assert.equal(valueOf(argvFor("codex"), "-c"), 'model_reasoning_effort="xhigh"');
+			assert.equal(valueOf(argvFor("pi"), "--thinking"), "xhigh");
+			assert.equal(valueOf(argvFor("copilot"), "--effort"), "high");
 
-		cursorProvider("m", "max");
-		assert.deepEqual(cursorArgs, { model: "m", options: {} });
+			for (const backend of ["cursor", "opencode"] as const) {
+				const argv = argvFor(backend);
+				assert.equal(argv.includes("--effort"), false, backend);
+				assert.equal(argv.includes("--variant"), false, backend);
+			}
+		} finally {
+			console.warn = originalWarn;
+		}
 
-		let opencodeArgs: unknown;
-		io.opencode = ((model: string, options: unknown) => {
-			opencodeArgs = { model, options };
-			return {
-				buildPrintCommand: () => ({ command: "stub", stdin: "p" }),
-				captureSessions: false,
-				env: {},
-				name: "opencode",
-				parseStreamLine: () => [],
-			};
-		}) as unknown as typeof io.opencode;
-
-		opencodeProvider("m", "max");
-		assert.deepEqual(opencodeArgs, { model: "m", options: {} });
-	});
-
-	test("claudeCodeProvider preserves max effort and leaves session capture at upstream's default", () => {
-		let received: undefined | { captureSessions?: boolean; effort: string };
-		io.claudeCode = ((
-			_model: string,
-			options?: { captureSessions?: boolean; effort?: string },
-		) => {
-			received = options as { captureSessions?: boolean; effort: string };
-			return {
-				buildPrintCommand: () => ({ command: "stub", stdin: "p" }),
-				captureSessions: false,
-				env: {},
-				name: "claude-code:stub",
-				parseStreamLine: () => [],
-			};
-		}) as unknown as typeof io.claudeCode;
-
-		claudeCodeProvider("m", "max");
-		assert.deepEqual(received, { effort: "max" });
+		assert.ok(
+			warnings.includes('  ⚠ Effort "max" is not supported by cursor; ignoring.'),
+			JSON.stringify(warnings),
+		);
+		assert.ok(
+			warnings.includes('  ⚠ Effort "max" is not supported by opencode; ignoring.'),
+			JSON.stringify(warnings),
+		);
 	});
 });

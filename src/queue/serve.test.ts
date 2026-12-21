@@ -5,11 +5,14 @@ import { join } from "node:path";
 import { describe, test } from "vitest";
 
 import { registerTestHooks, tmpRoot } from "../test-helpers.js";
+import type { QueueContext } from "./context.js";
 import type { QueueGraph } from "./graph.js";
 import type { LiveIssue, LiveQueueState } from "./live.js";
 import { emptyQueueManifest } from "./manifest.js";
 import { computeQueueView, type QueueView } from "./render.js";
-import { type QueueServer, startQueueServer } from "./serve.js";
+import { browserLauncher, type QueueServer, startQueueServer } from "./serve.js";
+import { fakeQueueContext } from "./test-helpers.js";
+import { cmdQuote } from "../worktree.js";
 
 registerTestHooks();
 
@@ -113,7 +116,7 @@ function bundleDir(): string {
 
 /** Starts a server on a free port and always closes it, even when an assertion throws. */
 async function withServer(
-	options: { staticDir?: string; view: () => QueueView },
+	options: { context?: QueueContext; staticDir?: string; view?: () => QueueView },
 	run: (server: QueueServer) => Promise<void>,
 ): Promise<void> {
 	const server = await startQueueServer({ port: 0, repository, ...options });
@@ -162,6 +165,28 @@ describe("queue serve", () => {
 		);
 	});
 
+	test("startQueueServer with no view serves the same chain drift queue list reports", async () => {
+		const stub = fakeQueueContext(
+			{ ...emptyQueueManifest(), sequences: [{ issues: ["1"], name: "A1" }] },
+			{ live: { issues: { 1: {} } } },
+		);
+		const chainLine = 'Chain break in batch "A1": b (#1) does not contain a (#0)';
+		stub.context.chainDrift = () => [chainLine];
+
+		await withServer({ context: stub.context }, async (server) => {
+			const queueResponse = await fetch(`${server.url}api/queue`);
+			const view = (await queueResponse.json()) as QueueView;
+			assert.deepEqual(view.drift, [chainLine]);
+
+			const graphResponse = await fetch(`${server.url}api/graph`);
+			const graph = (await graphResponse.json()) as QueueGraph;
+			assert.deepEqual(
+				graph.nodes.map((node) => node.id),
+				["A1"],
+			);
+		});
+	});
+
 	test("a second read reuses the cached view until ?refresh=1 asks again", async () => {
 		let calls = 0;
 		await withServer(
@@ -195,6 +220,22 @@ describe("queue serve", () => {
 				"`..` in a URL serves the page, never the file it names",
 			);
 		});
+	});
+
+	test("should pass a hostile --host URL to cmd /c start as one quoted argument", () => {
+		const url = "http://127.0.0.1&calc:4321/";
+		const launcher = browserLauncher(url, "win32");
+
+		assert.equal(launcher.command, "cmd");
+		assert.deepEqual(launcher.args, ["/c", "start", "", cmdQuote(url)]);
+		assert.equal(
+			launcher.args.some((argument) => argument === url),
+			false,
+			"the bare URL appears nowhere in the argv",
+		);
+		assert.equal(launcher.args[2], "", "the empty title keeps `start` from consuming the URL");
+		assert.deepEqual(browserLauncher(url, "darwin"), { args: [url], command: "open" });
+		assert.deepEqual(browserLauncher(url, "linux"), { args: [url], command: "xdg-open" });
 	});
 
 	test("a bundle that was never built answers with the build hint, not a stack trace", async () => {

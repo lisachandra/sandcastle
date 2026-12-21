@@ -415,6 +415,9 @@ const reconciliationSchema = z.object({
 	replan: z.boolean(),
 });
 
+/** Matches `planGroup`'s cap: one initial attempt plus two corrective retries. */
+const reconcileAttempts = 3;
+
 async function reconcileChanges(
 	group: GroupLedger,
 	worktree: string,
@@ -423,7 +426,11 @@ async function reconcileChanges(
 ): Promise<boolean> {
 	let diagnostic = "";
 	let replan = false;
-	while (!cancellation.requested()) {
+	for (let attempt = 0; attempt < reconcileAttempts; attempt++) {
+		if (cancellation.requested()) {
+			throw new Error("Reconciliation cancelled; worktree preserved");
+		}
+
 		const before = worktreeChanges(worktree);
 		if (!before && diagnostic === "") {
 			delete group.retainedChanges;
@@ -539,7 +546,12 @@ async function reconcileChanges(
 			note(group, `Reconciliation needs correction: ${diagnostic}`);
 		}
 	}
-	throw new Error("Reconciliation cancelled; worktree preserved");
+	if (cancellation.requested()) {
+		throw new Error("Reconciliation cancelled; worktree preserved");
+	}
+	throw new Error(
+		`Reconciliation failed after ${String(reconcileAttempts)} attempts: ${diagnostic}`,
+	);
 }
 
 /**

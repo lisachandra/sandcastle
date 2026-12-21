@@ -105,6 +105,48 @@ describe("queue manifest", () => {
 		assert.deepEqual(read.serialized, sample().serialized);
 	});
 
+	test("writeQueueManifest refuses an invalid sequence name and names the field and value", () => {
+		const path = manifestPath("invalid-write.json");
+		rmSync(path, { force: true });
+
+		assert.throws(
+			() => {
+				writeQueueManifest(
+					{ ...sample(), sequences: [{ issues: ["10"], name: "ui/button-work" }] },
+					path,
+				);
+			},
+			(err: unknown) => {
+				assert.ok(err instanceof Error);
+				assert.match(err.message, /sequences\.0\.name/u);
+				assert.match(err.message, /"ui\/button-work"/u);
+				assert.match(err.message, /integration name/u);
+				return true;
+			},
+		);
+		assert.equal(existsSync(path), false, "validation happens before the write");
+	});
+
+	test("writeQueueManifest refuses duplicate batch names before writing", () => {
+		const path = manifestPath("duplicate-write.json");
+		writeQueueManifest(sample(), path);
+		const before = readFileSync(path, "utf-8");
+
+		assert.throws(() => {
+			writeQueueManifest(
+				{
+					...sample(),
+					sequences: [
+						{ issues: ["1"], name: "A" },
+						{ issues: ["2"], name: "A" },
+					],
+				},
+				path,
+			);
+		}, /repeats batch name\(s\): A/u);
+		assert.equal(readFileSync(path, "utf-8"), before, "the existing manifest is untouched");
+	});
+
 	test("writeQueueManifest creates missing parent directories", () => {
 		const path = join(tmpRoot, "nested", "deeper", "queue.json");
 		writeQueueManifest(emptyQueueManifest(), path);

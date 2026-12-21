@@ -18,29 +18,12 @@
  * instead of waiting for the whole pool to drain.
  */
 
-import { spawn } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync } from "node:fs";
-import { dirname, resolve as pathResolve } from "node:path";
-import { fileURLToPath } from "node:url";
-
-import { cancellation } from "../cancel.js";
 import type { CliOptions } from "../cli.js";
 import type { AgentProfile } from "../config.js";
-import { config, io, logsDir } from "../runtime.js";
-import { inspectChainSequences } from "./chain.js";
-import { sequenceGateNames, unmetIntegrationGates } from "./gates.js";
-import { fetchLiveQueueState } from "./live.js";
-import { readQueueManifest, referencedIssues } from "./manifest.js";
-import { emitJson, emitText } from "./output.js";
-import { profileByName, profileForLane } from "./profile.js";
-import { computeQueueView } from "./render.js";
+import { loadQueueState, type QueueContext } from "./context.js";
+import type { LaneOutcome, LaneSpawnParams } from "./lane.js";
+import { profileByName } from "./profile.js";
 import { selectNextBatch } from "./schedule.js";
-
-/** Tail of a failed lane's log echoed into the terminal. */
-const failureTailLines = 30;
-
-/** Ceiling for one lane's log before it rotates, matching the setup log's limit. */
-const laneLogMaxBytes = 5 * 1024 * 1024;
 
 /** How long a cancelled pool waits for its lanes to exit before it stops waiting. */
 const laneKillGraceMs = 15_000;
@@ -118,33 +101,13 @@ export interface PoolResult {
 	saturatedMs?: number;
 }
 
-/** Everything a lane needs to run one batch. */
-export interface LaneSpawnParams {
-	/** Batch to fire (the child's `--name`). */
-	batch: string;
-	/** Absolute log path the child's stdout and stderr are redirected into. */
-	logPath: string;
-	/** The parsed options the child is derived from. */
-	options: CliOptions;
-	/** Catalog profile the lane runs. */
-	profile: AgentProfile;
-	/**
-	 * Hands the pool a way to stop this lane while it is still running.
-	 *
-	 * Called synchronously, because a cancelled pool has to signal children that have not settled
-	 * yet. A stub that never calls it is fine: the pool then waits for that lane instead of killing
-	 * it.
-	 */
-	registerKill?: (kill: () => void) => void;
-}
+/**
+ * Everything a lane needs to run one batch is declared in `lane.ts`; the pool receives it via
+ * context.
+ */
+export type { LaneOutcome, LaneSpawnParams } from "./lane.js";
 
-/** How one lane ended. */
-export interface LaneOutcome {
-	error?: string;
-	ok: boolean;
-}
-
-/** Starts one lane; production spawns a child process, tests inject a stub. */
+/** Starts one lane; production spawns a child process, tests inject a stub through the context. */
 export type SpawnLane = (params: LaneSpawnParams) => Promise<LaneOutcome>;
 
 /**
@@ -167,160 +130,6 @@ export interface PoolHooks {
 	onCompleted?: (run: LaneRun) => void;
 }
 
-/** Absolute path of the CLI entry point, so a child re-enters the same build. */
-function entryPoint(): string {
-	// `dist/queue/pool.js` → `dist/main.js`.
-	return pathResolve(dirname(fileURLToPath(import.meta.url)), "..", "main.js");
-}
-
-/**
- * Arguments forwarded to a lane's child.
- *
- * Only per-run _behavior_ travels: a child must apply the same setup, resume, and reclaim policy as
- * the parent, or a lane would silently differ from a serial run. Scheduling inputs (`--parallel`,
- * `--max-issues`, `--land`, `--create-pr`) deliberately do not: the parent owns them, and letting a
- * child land its own batch would duplicate hand-off work the parent is already sequencing.
- */
-export function laneArgs({ batch, options, profile }: LaneSpawnParams): Array<string> {
-	const args = ["queue", "run", "--name", batch, "--once", "--profile", profile.name];
-	if (options.base !== undefined && options.base !== "") {
-		args.push("--base", options.base);
-	}
-
-	const forwarded = [
-		[options.ignoreSetup === true, "--ignore-setup"],
-		[options.skipSetup === true, "--skip-setup"],
-		[options.pushAndDelete === true, "--push-and-delete"],
-		[options.noResume === true, "--no-resume"],
-		[options.strictChain === true, "--strict-chain"],
-		[options.jsonOut === true, "--json"],
-	] as const;
-	for (const [enabled, flag] of forwarded) {
-		if (enabled) {
-			args.push(flag);
-		}
-	}
-
-	if (options.setupOutput !== undefined) {
-		args.push("--setup-output", options.setupOutput);
-	}
-
-	/*
-	 * Single-session is per-member behavior, not a scheduling input, so it must reach the child or a
-	 * lane would run the three phases differently from a serial run. Both directions are forwarded:
-	 * `--no-single-session` overrides a repository default the child would otherwise reload.
-	 */
-	if (options.grouped === true) {
-		args.push("--grouped");
-	} else if (options.grouped === false) {
-		args.push("--no-grouped");
-	}
-	if (options.singleSession === true) {
-		args.push("--single-session");
-	} else if (options.singleSession === false) {
-		args.push("--no-single-session");
-	}
-
-	return args;
-}
-
-/** Opens a lane's log for append, rotating one that has grown past the ceiling. */
-function openLaneLog(logPath: string): number {
-	mkdirSync(dirname(logPath), { recursive: true });
-	const size = statSync(logPath, { throwIfNoEntry: false })?.size ?? 0;
-	if (size > laneLogMaxBytes) {
-		try {
-			renameSync(logPath, `${logPath}.1`);
-		} catch {
-			// Best-effort: a log that cannot be rotated is still writable.
-		}
-	}
-
-	return openSync(logPath, "a");
-}
-
-/** Last lines of a failed lane's log, or `undefined` when it is empty or unreadable. */
-function logTail(logPath: string): string | undefined {
-	try {
-		const lines = readFileSync(logPath, "utf-8").trimEnd().split(/\r?\n/u);
-		if (lines.join("").trim() === "") {
-			return undefined;
-		}
-
-		return lines.slice(-failureTailLines).join("\n");
-	} catch {
-		return undefined;
-	}
-}
-
-/** Environment marker so a child never re-enters the pool. */
-export const childEnvKey = "SANDCASTLE_QUEUE_RUN_CHILD";
-
-/** Whether this process is a lane child. */
-export function isLaneChild(): boolean {
-	return process.env[childEnvKey] === "1";
-}
-
-/** Absolute log path for one batch in one lane. */
-export function laneLogPath(batch: string, profile: string): string {
-	return pathResolve(logsDir, `batch-${batch}.${profile}.log`);
-}
-
-/**
- * - Spawns a lane's child and waits for it.
- * - @param params - Batch, log, profile, and derived options.
- * - @returns `ok` on a zero exit; otherwise the exit reason plus the log's tail. Also carries `kill`
- *   so the pool can stop the child when an operator cancels.
- * - @remarks The child's output never reaches the parent's stdout: the log is the lane's report, and
- *   the parent prints one line per lane event so a `--json` consumer still sees parseable output.
- *
- *   `kill` sends `SIGTERM` rather than `SIGKILL`: the child installs the same cancellation handlers
- *   as its parent, so the signal becomes a graceful cancel that aborts its agent tree and releases
- *   its batch lock. On Windows the default termination is already forceful, and the timeout in the
- *   pool is what bounds a child that ignores it.
- */
-const spawnLane: SpawnLane = (params) =>
-	new Promise((resolve) => {
-		const fd = openLaneLog(params.logPath);
-		const child = spawn(process.execPath, [entryPoint(), ...laneArgs(params)], {
-			env: { ...process.env, [childEnvKey]: "1" },
-			stdio: ["ignore", fd, fd],
-			windowsHide: true,
-		});
-
-		params.registerKill?.(() => child.kill());
-
-		const finish = (ok: boolean, error?: string): void => {
-			try {
-				closeSync(fd);
-			} catch {
-				// Best-effort.
-			}
-
-			resolve(error === undefined ? { ok } : { error, ok });
-		};
-
-		child.on("error", (error) => {
-			finish(false, String(error));
-		});
-		child.on("close", (code, signal) => {
-			if (code === 0) {
-				finish(true);
-				return;
-			}
-
-			const tail = logTail(params.logPath);
-			const reason =
-				signal !== null ? `killed by ${signal}` : `exited ${String(code ?? "unknown")}`;
-			finish(
-				false,
-				tail === undefined
-					? `${reason}; ${params.logPath} is empty or unreadable.`
-					: `${reason}. Last lines of ${params.logPath}:\n${tail}`,
-			);
-		});
-	});
-
 /** One in-flight lane. */
 interface RunningLane {
 	batch: string;
@@ -342,24 +151,20 @@ interface RunningLane {
  *   would make the first `Ctrl+C` look ignored — and in `--parallel` each lane is a separate
  *   process that nothing else in this one is going to stop.
  */
-async function nextEvent(running: Iterable<RunningLane>): Promise<LaneRun | "cancelled"> {
-	/* Captured, because `reset` can replace the signal before this wait settles. */
-	const { signal } = cancellation;
-	if (signal.aborted) {
+async function nextEvent(
+	running: Iterable<RunningLane>,
+	context: QueueContext,
+): Promise<LaneRun | "cancelled"> {
+	if (context.cancelled()) {
 		return "cancelled";
 	}
 
 	const lanes = Promise.race([...running].map((lane) => lane.settled));
 	let unsubscribe = (): void => undefined;
 	const cancelled = new Promise<"cancelled">((resolve) => {
-		const onAbort = (): void => {
+		unsubscribe = context.onCancel(() => {
 			resolve("cancelled");
-		};
-
-		signal.addEventListener("abort", onAbort, { once: true });
-		unsubscribe = () => {
-			signal.removeEventListener("abort", onAbort);
-		};
+		});
 	});
 
 	try {
@@ -401,10 +206,11 @@ function recordSettled(
 /**
  * - Runs ready batches, up to `parallel` at a time, each in its own child process.
  * - @param options - Parsed CLI options; `--parallel`, `--name`, and `--max-issues` are read here.
- * - @param spawnLaneImpl - Lane starter; tests inject a stub.
- * - @param leaseLost - Whether the cross-machine lease was lost; checked at each batch boundary.
+ * - @param context - The injected state, profiles, lanes, cancellation, output, and sleep
+ *   collaborators.
  * - @param hooks - Completion callbacks; `onCompleted` fires per finished batch, before the slot is
  *   refilled, without holding the fill loop up.
+ * - @param leaseLost - Whether the cross-machine lease was lost; checked at each batch boundary.
  * - @returns Every batch fired, every issue committed, and every failure.
  * - @remarks Greedy fill in manifest order: whenever a lane frees up, the next READY batch that no
  *   rule excludes starts. There is no lookahead, so a long batch can idle a lane that a shorter
@@ -413,13 +219,12 @@ function recordSettled(
  */
 export async function runParallelPool(
 	options: CliOptions,
-	spawnLaneImpl: SpawnLane = spawnLane,
-	leaseLost: () => boolean = () => false,
+	context: QueueContext,
 	hooks: PoolHooks = {},
+	leaseLost: () => boolean = () => false,
 ): Promise<PoolResult> {
-	const parallel = options.queueParallel ?? config.queue.parallel;
-	const { catalog } = config.agents;
-	const pinned = profileByName(catalog, options.queueProfile);
+	const parallel = context.parallelLimit(options);
+	const pinned = profileByName(context.profiles(), options.queueProfile);
 	/** Issues committed to a lane: the reservation set the scheduler reads as "in flight". */
 	const reserved = new Set<string>();
 	const batches: Array<string> = [];
@@ -470,7 +275,7 @@ export async function runParallelPool(
 	let fullSince: number | undefined;
 
 	const start = (batch: string, lane: number, issues: ReadonlyArray<string>): void => {
-		const profile = pinned ?? profileForLane(catalog, lane);
+		const profile = pinned ?? context.profileForLane(lane);
 		if (profile === undefined) {
 			throw new Error(
 				"queue run --parallel needs agents.catalog in sandcastle.config.ts: each lane draws one model + harness profile from it.",
@@ -489,7 +294,7 @@ export async function runParallelPool(
 		let kill: undefined | (() => void);
 		const params: LaneSpawnParams = {
 			batch,
-			logPath: laneLogPath(batch, profile.name),
+			logPath: context.laneLogPath(batch, profile.name),
 			options,
 			profile,
 			registerKill: (stop) => {
@@ -499,10 +304,10 @@ export async function runParallelPool(
 
 		const startedAtLane = Date.now();
 		startedAt ??= startedAtLane;
-		emitText(options, `\n▶ Lane ${String(lane + 1)}: "${batch}" [${profile.name}]`);
-		emitText(options, `  log: ${params.logPath}`);
+		context.output.line(`\n▶ Lane ${String(lane + 1)}: "${batch}" [${profile.name}]`);
+		context.output.line(`  log: ${params.logPath}`);
 		if (options.jsonOut === true) {
-			emitJson({
+			context.output.json({
 				batch,
 				issues: [...issues],
 				kind: "lane",
@@ -511,7 +316,7 @@ export async function runParallelPool(
 			});
 		}
 
-		const settled = spawnLaneImpl(params).then(
+		const settled = context.spawnLane(params).then(
 			(outcome): LaneRun => ({
 				batch,
 				elapsedMs: Date.now() - startedAtLane,
@@ -551,7 +356,7 @@ export async function runParallelPool(
 			 * with no lane running must still be reported as a cancellation (exit 130), not as an
 			 * exhausted queue (exit 1).
 			 */
-			if (cancellation.requested()) {
+			if (context.cancelled()) {
 				cancelled = true;
 				stopped = true;
 				break;
@@ -562,24 +367,14 @@ export async function runParallelPool(
 			 * losing the lease stops the *schedule* without corrupting work in flight.
 			 */
 			if (leaseLost()) {
-				emitText(
-					options,
+				context.output.line(
 					"  ⏹ Another checkout took the dispatch lease; not starting further batches.",
 				);
 				stopped = true;
 				break;
 			}
 
-			const manifest = readQueueManifest();
-			const live = fetchLiveQueueState({
-				humanLabel: config.labels.readyForHuman,
-				numbers: referencedIssues(manifest),
-				readyLabel: config.labels.readyForAgent,
-			});
-			const view = computeQueueView(manifest, live, {
-				gates: unmetIntegrationGates({ names: sequenceGateNames(manifest) }),
-			});
-			view.drift.push(...inspectChainSequences(manifest));
+			const { manifest, view } = loadQueueState(context);
 
 			const decision = selectNextBatch({
 				batch: options.integrationName,
@@ -602,13 +397,13 @@ export async function runParallelPool(
 				 */
 				if (running.size > 0 && running.size < parallel && decision.saturated !== true) {
 					const idle = parallel - running.size;
-					emitText(options, `  ⏸ ${String(idle)} lane(s) idle: ${decision.reason}`);
+					context.output.line(`  ⏸ ${String(idle)} lane(s) idle: ${decision.reason}`);
 					noteIdle(decision.reason);
 				}
 
 				/* Nothing fired at all: report the exhaustion exactly as the serial loop does. */
 				if (batches.length === 0) {
-					reportExhausted(options, decision.reason);
+					reportExhausted(options, decision.reason, context);
 				}
 
 				break;
@@ -619,8 +414,7 @@ export async function runParallelPool(
 			 * so an over-budget batch stops the pool exactly as it stops the serial loop.
 			 */
 			if (reserved.size + decision.issues.length > maxIssues) {
-				emitText(
-					options,
+				context.output.line(
 					`  ⏹ --max-issues ${String(maxIssues)}: sequence "${decision.name}" (${String(decision.issues.length)} issue(s)) exceeds the remaining budget (${String(maxIssues - reserved.size)}); stopping.`,
 				);
 				stopped = true;
@@ -628,10 +422,9 @@ export async function runParallelPool(
 			}
 
 			if (options.dryRun === true) {
-				const preview = pinned ?? profileForLane(catalog, nextLane);
+				const preview = pinned ?? context.profileForLane(nextLane);
 				const members = decision.issues.map((issue) => `#${issue}`).join(" → ");
-				emitText(
-					options,
+				context.output.line(
 					`  (dry run) lane ${String(nextLane + 1)} would fire "${decision.name}" [${preview?.name ?? "?"}]: ${members}`,
 				);
 
@@ -641,7 +434,7 @@ export async function runParallelPool(
 				 * human text. `dryRun` marks it as a prediction of the same shape a real lane emits.
 				 */
 				if (options.jsonOut === true) {
-					emitJson({
+					context.output.json({
 						batch: decision.name,
 						dryRun: true,
 						issues: decision.issues,
@@ -673,7 +466,7 @@ export async function runParallelPool(
 		 * is what makes the first `Ctrl+C` act on a lane that has hours left — checking cancellation only
 		 * between fills would wait for a whole batch first.
 		 */
-		const first = await nextEvent(running.values());
+		const first = await nextEvent(running.values(), context);
 		if (first === "cancelled") {
 			cancelled = true;
 			if (!killed) {
@@ -683,8 +476,7 @@ export async function runParallelPool(
 				 * release the batch lock — and the pool waits only a bounded time for them: a lane that
 				 * ignores the signal must not keep the operator's terminal hostage.
 				 */
-				emitText(
-					options,
+				context.output.line(
 					`  ⏹ Cancelling ${String(running.size)} running lane(s); waiting up to ${String(laneKillGraceMs / 1000)}s.`,
 				);
 				for (const lane of running.values()) {
@@ -701,7 +493,7 @@ export async function runParallelPool(
 			 */
 			const settledRuns = await Promise.race([
 				Promise.allSettled([...running.values()].map((lane) => lane.settled)),
-				io.sleep(laneKillGraceMs).then(() => undefined),
+				context.sleep(laneKillGraceMs).then(() => undefined),
 			]);
 			if (settledRuns === undefined) {
 				/* Still alive after the grace window: report them and stop waiting. */
@@ -736,8 +528,7 @@ export async function runParallelPool(
 
 		if (finished.error === undefined) {
 			completed.push(finished);
-			emitText(
-				options,
+			context.output.line(
 				`  ✓ "${finished.batch}" [${finished.profile}] finished in ${formatElapsed(finished.elapsedMs)}.`,
 			);
 			/*
@@ -753,14 +544,17 @@ export async function runParallelPool(
 			 * one stuck batch must not strand unrelated work. The failure is reported and counted.
 			 */
 			failures.push(finished);
-			emitText(
-				options,
+			context.output.line(
 				`  ✗ "${finished.batch}" [${finished.profile}] failed after ${formatElapsed(finished.elapsedMs)}.`,
 			);
 			if (options.jsonOut === true) {
-				emitJson({ batch: finished.batch, error: finished.error, kind: "dispatch" });
+				context.output.json({
+					batch: finished.batch,
+					error: finished.error,
+					kind: "dispatch",
+				});
 			} else {
-				emitText(options, indent(finished.error ?? ""));
+				context.output.line(indent(finished.error ?? ""));
 			}
 		}
 	}
@@ -771,7 +565,7 @@ export async function runParallelPool(
 
 	/* A dry run has no work to summarize: it predicted, it did not run. */
 	if (batches.length > 0 && options.dryRun !== true) {
-		reportPool(options, {
+		reportPool(options, context, {
 			batches,
 			completed,
 			elapsedMs,
@@ -797,13 +591,13 @@ export async function runParallelPool(
 }
 
 /** Reports "nothing could fire" in the same shape the serial loop uses. */
-function reportExhausted(options: CliOptions, reason: string): void {
+function reportExhausted(options: CliOptions, reason: string, context: QueueContext): void {
 	if (options.jsonOut === true) {
-		emitJson({ decision: "done", reason });
+		context.output.json({ decision: "done", reason });
 		return;
 	}
 
-	emitText(options, `  ⏹ Nothing to run: ${reason}`);
+	context.output.line(`  ⏹ Nothing to run: ${reason}`);
 }
 
 /**
@@ -834,7 +628,7 @@ function summarizeLanes(runs: ReadonlyArray<LaneRun>, elapsedMs: number): Array<
 }
 
 /** Emits the pool's own summary: what ran, how long, and how much of it was actually parallel. */
-function reportPool(options: CliOptions, pool: PoolResult): void {
+function reportPool(options: CliOptions, context: QueueContext, pool: PoolResult): void {
 	const ran = pool.batches.length;
 	const elapsedMs = pool.elapsedMs ?? 0;
 	const saturatedMs = pool.saturatedMs ?? 0;
@@ -844,7 +638,7 @@ function reportPool(options: CliOptions, pool: PoolResult): void {
 		elapsedMs === 0 ? 0 : Math.min(100, Math.round((saturatedMs / elapsedMs) * 100));
 
 	if (options.jsonOut === true) {
-		emitJson({
+		context.output.json({
 			batches: pool.batches,
 			elapsedMs,
 			failures: pool.failures.map((failure) => failure.batch),
@@ -857,15 +651,13 @@ function reportPool(options: CliOptions, pool: PoolResult): void {
 		return;
 	}
 
-	emitText(
-		options,
+	context.output.line(
 		`\n  ── ${String(ran)} batch(es) in ${formatElapsed(elapsedMs)} · ${String(utilization)}% of lanes busy ──`,
 	);
 	for (const run of [...pool.completed, ...pool.failures].sort((a, b) => a.lane - b.lane)) {
 		const mark = run.error === undefined ? "✓" : "✗";
 		const suffix = run.error === undefined ? "" : " — failed";
-		emitText(
-			options,
+		context.output.line(
 			`    ${mark} ${run.batch} [${run.profile}] ${formatElapsed(run.elapsedMs)}${suffix}`,
 		);
 	}
@@ -878,16 +670,14 @@ function reportPool(options: CliOptions, pool: PoolResult): void {
 	if (spread) {
 		for (const lane of lanes) {
 			const names = lane.batches.map((batch) => batch.batch).join(", ");
-			emitText(
-				options,
+			context.output.line(
 				`    lane ${String(lane.lane)}: ${formatElapsed(lane.busyMs)} busy · ${formatElapsed(lane.idleMs)} idle · ${String(lane.batches.length)} batch(es): ${names}`,
 			);
 		}
 	}
 
 	if (idleReasons.length > 0) {
-		emitText(
-			options,
+		context.output.line(
 			`    ⏸ ${formatElapsed(elapsedMs - saturatedMs)} with a lane free: ${idleReasons.join(" · ")}`,
 		);
 	}

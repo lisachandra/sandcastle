@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve as pathResolve } from "node:path";
 
 import { branchTip, countNewCommits, issueBranch } from "./git.js";
-import { config, repoRoot, worktreePathForBranch } from "./runtime.js";
+import { config, plansDir, worktreePathForBranch } from "./runtime.js";
 import { isIssueComplete, isReviewComplete, readState, recordedReviewVerdict } from "./state.js";
 import type { EvaluationResult, PhaseDecision, PhaseName, PhaseState } from "./types.js";
 
@@ -55,7 +55,7 @@ export function evaluatePhases(
 	const input: PhaseEvaluationInput = {
 		baseRef: "",
 		issueNumber,
-		planFile: pathResolve(repoRoot, config.dir, "plans", `${issueNumber}.md`),
+		planFile: pathResolve(plansDir, `${issueNumber}.md`),
 		state: readState(issueNumber),
 		worktreePath: opts.worktree ?? worktreePathForBranch(issueBranch(issueNumber)),
 	};

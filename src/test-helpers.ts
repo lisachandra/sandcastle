@@ -17,15 +17,20 @@ import { afterEach, beforeEach } from "vitest";
 import { cancellation } from "./cancel.js";
 import { loadConfig, type ResolvedSandcastleConfig } from "./config.js";
 import { issueBranch } from "./git.js";
-import { applyConfig, config, io } from "./runtime.js";
+import { applyConfig, config, io, stateRoot } from "./runtime.js";
 import type { PhaseState, PhaseStatus, ReviewVerdict } from "./types.js";
 
 export const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const tmpRoot = join(repositoryRoot, ".tmp", "sandcastle-tests");
-export const plansDir = join(repositoryRoot, ".sandcastle", "plans");
-export const stateDir = join(repositoryRoot, ".sandcastle", "state");
-export const integrationsDir = join(repositoryRoot, ".sandcastle", "integrations");
-export const markersDir = join(repositoryRoot, ".sandcastle", "markers");
+/*
+ * Shared runner state lives in the checkout that owns the run, which is the primary checkout when
+ * tests execute from a linked worktree — the same root `runtime.ts` resolves its state directories
+ * against.
+ */
+export const plansDir = join(stateRoot, ".sandcastle", "plans");
+export const stateDir = join(stateRoot, ".sandcastle", "state");
+export const integrationsDir = join(stateRoot, ".sandcastle", "integrations");
+export const markersDir = join(stateRoot, ".sandcastle", "markers");
 
 /**
  * Snapshot of package defaults so tests see clean defaults even when the repo's own
@@ -55,6 +60,25 @@ const originalIo = {
 	run: io.run,
 	sleep: io.sleep,
 };
+
+const runnerOnlyEnvKeys = new Set(["SANDCASTLE_QUEUE_RUN_CHILD", "SANDCASTLE_MARKER_COMPLETED"]);
+
+/**
+ * - Removes the runner-injected markers from this test process's environment.
+ * - @remarks A lane child would otherwise make `isLaneChild()` true and refuse to open a `--parallel`
+ *   pool, and `SANDCASTLE_MARKER_COMPLETED` would put spawned wrappers into completion-continuation
+ *   mode. Windows env keys are case-insensitive, so compare uppercased names and delete the actual
+ *   key.
+ */
+function scrubRunnerEnv(): void {
+	for (const key of Object.keys(process.env)) {
+		if (runnerOnlyEnvKeys.has(key.toUpperCase())) {
+			delete process.env[key];
+		}
+	}
+}
+
+scrubRunnerEnv();
 
 const originalArgv = [...process.argv];
 const originalEnv = { ...process.env };
@@ -313,6 +337,7 @@ export function registerTestHooks(): void {
 		 * would spin through real sleeps for hours. Tests opt out globally;
 		 * retry.test.ts re-enables the behavior it pins per test.
 		 */
+		scrubRunnerEnv();
 		process.env.SANDCASTLE_PHASE_MAX_RETRIES = "0";
 	});
 
@@ -330,5 +355,7 @@ export function registerTestHooks(): void {
 				delete process.env[key];
 			}
 		}
+
+		scrubRunnerEnv();
 	});
 }

@@ -1598,8 +1598,8 @@ Queue workflow (batch manifest + live view):
   queue bootstrap proposes placements for the unplaced backlog; --apply writes them.
   queue graph renders the run order plus the gates and rules that constrain it: Mermaid on
   stdout (GitHub draws it in files, issues, and comments), --format json for tooling, or a
-  terminal preview. --write publishes the Markdown page for a repo doc, and --comment keeps
-  one sticky copy on a tracker issue.
+  terminal preview. --write publishes the Markdown page inside the current repository (paths
+  outside it are refused), and --comment keeps one sticky copy on a tracker issue.
 
   queue serve opens the same graph as a local page (loopback only) with layers, filters, and a
   detail panel; it reads the manifest and live GitHub state per request behind a 30s cache.

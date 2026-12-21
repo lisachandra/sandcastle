@@ -9,6 +9,7 @@ import { config, io } from "../runtime.js";
 import { ExitError, registerTestHooks, tmpRoot } from "../test-helpers.js";
 import { runQueueCancel } from "./cancel.js";
 import { runQueueCommand } from "./commands.js";
+import { createQueueContext } from "./context.js";
 import { leaseRef } from "./lease.js";
 import { batchLockName, queueLockPath, readLockOwner } from "./lock.js";
 
@@ -118,6 +119,12 @@ function capture(run: () => boolean): { output: string; value: boolean } {
 
 const deadPid = 999_999;
 
+/** Runs `queue cancel` with the production context wiring over the real residue helpers. */
+function runCancel(argv: Array<string>): boolean {
+	const options = parseArgs(argv);
+	return runQueueCancel(options, createQueueContext(options));
+}
+
 afterEach(() => {
 	rmSync(join(primary, config.dir), { force: true, recursive: true });
 	remote = "";
@@ -130,7 +137,7 @@ describe("queue cancel", () => {
 		writeLock(runLock, { at: Date.now(), host: hostname(), pid: deadPid });
 		writeLock(manifestLock, { at: Date.now(), host: hostname(), pid: deadPid });
 
-		const { output, value } = capture(() => runQueueCancel(parseArgs(["queue", "cancel"])));
+		const { output, value } = capture(() => runCancel(["queue", "cancel"]));
 
 		assert.equal(value, true, "clearing everything is a success");
 		assert.equal(readLockOwner(queueLockPath(runLock)), undefined);
@@ -143,7 +150,7 @@ describe("queue cancel", () => {
 		stubGit();
 		writeLock(runLock, { at: Date.now(), host: hostname(), pid: process.pid });
 
-		const { output, value } = capture(() => runQueueCancel(parseArgs(["queue", "cancel"])));
+		const { output, value } = capture(() => runCancel(["queue", "cancel"]));
 
 		assert.equal(value, false, "refusing a live holder is exit 1");
 		assert.equal(
@@ -159,7 +166,7 @@ describe("queue cancel", () => {
 		stubGit();
 		writeLock(runLock, { at: Date.now(), host: hostname(), pid: process.pid });
 
-		const { value } = capture(() => runQueueCancel(parseArgs(["queue", "cancel", "--force"])));
+		const { value } = capture(() => runCancel(["queue", "cancel", "--force"]));
 
 		assert.equal(value, true);
 		assert.equal(readLockOwner(queueLockPath(runLock)), undefined);
@@ -169,7 +176,7 @@ describe("queue cancel", () => {
 		stubGit();
 		writeLock(runLock, { at: Date.now(), host: "another-machine", pid: 1 });
 
-		const { value } = capture(() => runQueueCancel(parseArgs(["queue", "cancel"])));
+		const { value } = capture(() => runCancel(["queue", "cancel"]));
 
 		assert.equal(value, false);
 		assert.ok(readLockOwner(queueLockPath(runLock)) !== undefined);
@@ -181,7 +188,7 @@ describe("queue cancel", () => {
 		mkdirSync(dirname(path), { recursive: true });
 		writeFileSync(path, "", "utf-8");
 
-		const { value } = capture(() => runQueueCancel(parseArgs(["queue", "cancel"])));
+		const { value } = capture(() => runCancel(["queue", "cancel"]));
 
 		/*
 		 * A lock with no owner may be a live writer between `open` and `write`. This command is not in
@@ -194,7 +201,7 @@ describe("queue cancel", () => {
 		stubGit();
 		publishLease({ at: Date.now(), branch: "main", host: hostname(), pid: deadPid });
 
-		const { output, value } = capture(() => runQueueCancel(parseArgs(["queue", "cancel"])));
+		const { output, value } = capture(() => runCancel(["queue", "cancel"]));
 
 		assert.equal(value, true);
 		assert.equal(remote, "", "the remote ref must actually be deleted");
@@ -208,7 +215,7 @@ describe("queue cancel", () => {
 		stubGit();
 		publishLease({ at: Date.now(), branch: "main", host: hostname(), pid: process.pid });
 
-		const { output, value } = capture(() => runQueueCancel(parseArgs(["queue", "cancel"])));
+		const { output, value } = capture(() => runCancel(["queue", "cancel"]));
 
 		assert.equal(value, false);
 		assert.equal(remote, "lease-sha", "a live dispatcher keeps its lease");
@@ -219,7 +226,7 @@ describe("queue cancel", () => {
 		stubGit();
 		publishLease({ at: Date.now(), branch: "main", host: hostname(), pid: process.pid });
 
-		const { value } = capture(() => runQueueCancel(parseArgs(["queue", "cancel", "--force"])));
+		const { value } = capture(() => runCancel(["queue", "cancel", "--force"]));
 
 		assert.equal(value, true);
 		assert.equal(remote, "");
@@ -228,7 +235,7 @@ describe("queue cancel", () => {
 	test("reports nothing to cancel when the checkout is clean", () => {
 		stubGit();
 
-		const { output, value } = capture(() => runQueueCancel(parseArgs(["queue", "cancel"])));
+		const { output, value } = capture(() => runCancel(["queue", "cancel"]));
 
 		assert.equal(value, true);
 		assert.match(output, /Nothing to cancel/u);
@@ -239,7 +246,7 @@ describe("queue cancel", () => {
 		writeLock(runLock, { at: Date.now(), host: hostname(), pid: deadPid });
 		publishLease({ at: Date.now(), branch: "main", host: hostname(), pid: deadPid });
 
-		const { output } = capture(() => runQueueCancel(parseArgs(["queue", "cancel", "--json"])));
+		const { output } = capture(() => runCancel(["queue", "cancel", "--json"]));
 
 		const report = JSON.parse(output.slice(output.indexOf("{"))) as Record<string, unknown>;
 		assert.equal(report.kind, "cancel");
@@ -295,7 +302,7 @@ describe("queue cancel", () => {
 		config.queue.enabled = false;
 
 		try {
-			const { output, value } = capture(() => runQueueCancel(parseArgs(["queue", "cancel"])));
+			const { output, value } = capture(() => runCancel(["queue", "cancel"]));
 			assert.equal(value, true);
 			assert.match(output, /✓ Cleared/u);
 

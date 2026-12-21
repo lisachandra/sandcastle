@@ -13,8 +13,7 @@
  */
 
 import type { CliOptions } from "../cli.js";
-import { currentSandcastleIssue } from "../git.js";
-import { isIssueComplete, readState } from "../state.js";
+import { assertIntegrationName } from "../integration/manifest.js";
 import type { QueueContext } from "./context.js";
 import type { LiveQueueState } from "./live.js";
 import {
@@ -54,6 +53,8 @@ export function runQueueAdd(options: CliOptions, context: QueueContext): void {
 		throw new Error("queue add requires --sequence <batch>");
 	}
 
+	assertIntegrationName(sequence);
+
 	/*
 	 * An agent registering a follow-up from inside a member worktree may anchor it only after its
 	 * own issue: that is the one position the live dispatcher honors immediately (the member's
@@ -61,7 +62,7 @@ export function runQueueAdd(options: CliOptions, context: QueueContext): void {
 	 * base), and the one the agent has the context to choose. Any other checkout — the primary one
 	 * or an integration worktree — has no member branch and keeps full freedom.
 	 */
-	const ownIssue = currentSandcastleIssue();
+	const ownIssue = context.currentSandcastleIssue();
 	if (options.after !== undefined && ownIssue !== undefined && options.after !== ownIssue) {
 		throw new Error(
 			`--after ${options.after} is not your own issue (#${ownIssue}); an agent registering a ` +
@@ -85,7 +86,7 @@ export function runQueueAdd(options: CliOptions, context: QueueContext): void {
 		 */
 		if (options.after !== undefined) {
 			const conflict = midChainInsertionConflict({
-				isReused: (member) => isIssueComplete(member),
+				isReused: (member) => context.isIssueComplete(member),
 				issue,
 				manifest: next,
 			});
@@ -113,6 +114,8 @@ export function runQueueSequence(options: CliOptions, context: QueueContext): vo
 		throw new Error("queue sequence requires --name <batch-name>");
 	}
 
+	assertIntegrationName(name);
+
 	if (options.queueDelete === true) {
 		context.transact(options, (manifest) => ({
 			message: `  ✓ Deleted sequence "${name}"`,
@@ -131,7 +134,7 @@ export function runQueueSequence(options: CliOptions, context: QueueContext): vo
 		const previous = manifest.sequences.find((entry) => entry.name === name);
 		if (previous !== undefined) {
 			const conflict = redefinitionDispatchConflict({
-				isDispatched: (issue) => readState(issue) !== undefined,
+				isDispatched: (issue) => context.readState(issue) !== undefined,
 				name,
 				nextIssues: options.issueNumbers,
 				previousIssues: previous.issues,

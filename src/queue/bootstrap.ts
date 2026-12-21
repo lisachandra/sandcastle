@@ -70,7 +70,15 @@ export function scopeOf(title: string): string {
  *   names of the issues inside them.
  */
 export function batchNameForScope(scope: string): string {
-	return scope.endsWith(workSuffix) ? scope : `${scope}${workSuffix}`;
+	const slug = scope
+		.trim()
+		.toLowerCase()
+		.replaceAll(/[^a-z0-9._-]+/gu, "-")
+		.replace(/^[^a-z0-9]+/u, "")
+		.replace(/-{2,}/gu, "-")
+		.replace(/[-._]+$/u, "");
+	const base = slug === "" ? "unscoped" : slug;
+	return base.endsWith(workSuffix) ? base : `${base}${workSuffix}`;
 }
 
 function placedIssues(manifest: QueueManifest): ReadonlySet<string> {

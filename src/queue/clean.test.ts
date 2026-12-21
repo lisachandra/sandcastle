@@ -4,19 +4,30 @@ import { join } from "node:path";
 import { afterEach, describe, test } from "vitest";
 
 import type { CliOptions } from "../cli.js";
+import { parseArgs } from "../cli.js";
 import { type GroupLedger, groupLedgerPath, writeGroup } from "../execution/ledger.js";
 import { issueBranch } from "../git.js";
-import { worktreePathForBranch, worktreesDir } from "../runtime.js";
+import { config, io, worktreePathForBranch, worktreesDir } from "../runtime.js";
 import { writeState } from "../state.js";
-import { cleanupIssueArtifacts, gitStub, registerTestHooks, uniqueIssue } from "../test-helpers.js";
 import {
+	cleanupIssueArtifacts,
+	gitStub,
+	registerTestHooks,
+	tmpRoot,
+	uniqueIssue,
+} from "../test-helpers.js";
+import {
+	type CleanPlan,
 	type CleanSelections,
 	removeIssueWorktree,
+	runQueueClean,
 	selectIntegrations,
 	selectIssueWorktrees,
 } from "./clean.js";
+import { createQueueContext } from "./context.js";
 import type { LiveIssue, LiveQueueState } from "./live.js";
-import { emptyQueueManifest, type QueueManifest } from "./manifest.js";
+import { emptyQueueManifest, type QueueManifest, writeQueueManifest } from "./manifest.js";
+import { fakeQueueContext, humanText } from "./test-helpers.js";
 
 registerTestHooks();
 
@@ -288,6 +299,102 @@ describe("queue clean", () => {
 		});
 
 		assert.deepEqual(result.remove, []);
+	});
+});
+
+describe("queue clean command state", () => {
+	test("queue clean resolves manifest and live state through loadQueueState", () => {
+		const primary = join(tmpRoot, "clean-state-primary");
+		const relative = "sandcastle.queue.clean-state.json";
+		config.queue.file = relative;
+		config.queue.commit = false;
+		config.queue.lease = "off";
+		writeQueueManifest(
+			manifest({ sequences: [{ issues: ["5"], name: "closed-work" }] }),
+			join(primary, relative),
+		);
+		const worktreePath = worktreePathForBranch("sandcastle/issue-5");
+
+		io.execSync = ((command: string) => {
+			const text = String(command);
+			if (text.startsWith("gh issue list")) {
+				return JSON.stringify([
+					{ labels: [], number: 5, state: "CLOSED", title: "closed issue" },
+				]);
+			}
+
+			if (text.startsWith("gh repo view")) {
+				return "owner/repo";
+			}
+
+			throw new Error(`unexpected execSync: ${text}`);
+		}) as typeof io.execSync;
+		io.execFileSync = ((command: string, args?: string | ReadonlyArray<string>) => {
+			const argv = Array.isArray(args) ? args.map(String) : [];
+			if (command === "git" && argv.includes("--git-common-dir")) {
+				return join(primary, ".git");
+			}
+
+			if (command === "git" && argv[0] === "worktree" && argv[1] === "list") {
+				return `worktree ${worktreePath}\nHEAD abc123\nbranch refs/heads/sandcastle/issue-5\n\n`;
+			}
+
+			if (command === "gh" && argv[0] === "api") {
+				return JSON.stringify({
+					data: {
+						repository: {
+							i5: { blockedBy: { nodes: [] }, number: 5, state: "CLOSED" },
+						},
+					},
+				});
+			}
+
+			throw new Error(`unexpected execFileSync: ${command} ${argv.join(" ")}`);
+		}) as typeof io.execFileSync;
+
+		const lines: Array<string> = [];
+		const original = console.log;
+		console.log = ((...args: Array<unknown>) => {
+			lines.push(args.map(String).join(" "));
+		}) as typeof console.log;
+		try {
+			const options = parseArgs(["queue", "clean", "--closed", "--dry-run", "--json"]);
+			runQueueClean(options, createQueueContext(options));
+		} finally {
+			console.log = original;
+		}
+
+		const plan = JSON.parse(lines.join("\n")) as CleanPlan;
+		assert.deepEqual(
+			plan.issueWorktrees.map((entry) => ({ issue: entry.issue, reason: entry.reason })),
+			[{ issue: "5", reason: "closed" }],
+		);
+	});
+
+	test("queue clean asks the context to force-remove selected issue worktrees", () => {
+		const branch = "sandcastle/issue-705";
+		const path = worktreePathForBranch(branch);
+		const removals: Array<{ options?: { force?: boolean }; path: string }> = [];
+		const stub = fakeQueueContext(
+			manifest({ sequences: [{ issues: ["705"], name: "closed-work" }] }),
+			{
+				live: { issues: { "705": { state: "CLOSED" } } },
+				overrides: {
+					removeWorktree: (removedPath, options) => {
+						removals.push({
+							path: removedPath,
+							...(options === undefined ? {} : { options }),
+						});
+					},
+				},
+				worktrees: [{ branch, path }],
+			},
+		);
+
+		runQueueClean(parseArgs(["queue", "clean", "--closed"]), stub.context);
+
+		assert.deepEqual(removals, [{ options: { force: true }, path }]);
+		assert.match(humanText(stub.fake), /Removed #705 worktree \(closed\)/u);
 	});
 });
 

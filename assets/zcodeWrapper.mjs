@@ -98,6 +98,8 @@ import {
 import path from "node:path";
 import { createInterface } from "node:readline";
 
+import { spawnServerSpec } from "./zcodeSpawn.mjs";
+
 const DELIVERY_KIND = "desktop-continuous";
 /*
  * Opt out of subagent spawning (both halves are required — see the header):
@@ -763,25 +765,14 @@ async function deliverAccountProviderConfig(providerId) {
 	}
 }
 function spawnServer(binary) {
-	const isWindows = process.platform === "win32";
-	const isScript = /\.(cjs|mjs|js)$/i.test(binary);
-	const isShellShim = isWindows && /\.cmd$/i.test(binary);
 	const childEnv = { ...process.env, ...resolveProviderConfigEnv(), ...resolveRetryEnv() };
-	if (isScript) {
-		return spawn(process.execPath, [binary, "app-server"], {
-			env: childEnv,
-			stdio: ["pipe", "pipe", "pipe"],
-		});
-	}
-
-	if (isShellShim) {
-		return spawn("cmd.exe", ["/c", binary, "app-server"], {
-			env: childEnv,
-			stdio: ["pipe", "pipe", "pipe"],
-		});
-	}
-
-	return spawn(binary, ["app-server"], {
+	/*
+	 * A Windows `.cmd` shim is spawned through `cmd.exe /c`, which re-parses the argument list;
+	 * `zcodeSpawn.mjs` quotes the shim path with the shared `cmdQuote` rule so `&` in the path
+	 * cannot split the command and `^` cannot escape the closing quote.
+	 */
+	const spec = spawnServerSpec(binary);
+	return spawn(spec.command, spec.args, {
 		env: childEnv,
 		stdio: ["pipe", "pipe", "pipe"],
 	});
