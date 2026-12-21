@@ -1,5 +1,60 @@
 # @lisachandra/sandcastle
 
+## 3.0.0
+
+### Major Changes
+
+- [`bbef469`](https://github.com/lisachandra/sandcastle/commit/bbef46964bf37a9d8b3eb05fdeb2bc5ee84f30e4) Thanks [@lisachandra](https://github.com/lisachandra)! - Review verdicts now come from the review's completion marker instead of GitHub issue comments. Individual, grouped, and integration reviewers write exactly `APPROVED` or `BLOCKED` (surrounding whitespace allowed) to their marker; anything else counts as a missing marker and gets the same-session reminder and bounded retry. The runner records the verdict and the reviewed commit in phase state (or in the group ledger and integration manifest), and voids the previous verdict before a new review starts. Approval, chaining, queue skips, `queue clean --landed`, and integration source checks all read that recorded verdict. Issue comments are now best-effort reports that are never parsed.
+
+  A `BLOCKED` review is a finished decision, so it is not retried automatically. It runs again only after corrections move the branch (individual issues), the group head (grouped execution), or the branch tip (integrations). A grouped review gives one verdict for the combined branch, and a blocked group publishes no member.
+
+  Breaking:
+
+  - The `reviewMarker` config key is removed, and configs that still set it fail validation.
+  - Reviews recorded before this release have no verdict and run again; no comment fallback exists.
+  - New opt-in setting: `review.requireReviewedHead` (default `false`) makes an individual issue's `APPROVED` lapse once its branch moves past the reviewed commit.
+
+### Minor Changes
+
+- [`e708226`](https://github.com/lisachandra/sandcastle/commit/e708226aa219f4f5b25063827983d6e4e3e843bc) Thanks [@lisachandra](https://github.com/lisachandra)! - Add opt-in rolling execution groups within existing integration batches. A mandatory planner selects ordered groups (target 12, max 20 by default), sharing a worktree, resumable session, plan, final review, and chronological log. Persist per-issue checkpoints and reviewed-head compatibility refs for safe resume and integration; retain work on conflicts, blocked review, dirty state, or push failure.
+
+  Append setup to execution logs, with one standalone setup.log, and restrict pre-removal delinking to configured paths outside node_modules. Prefer immediate reviewer corrections and current-batch-tail registration for unresolved executable findings without creating small integration batches.
+
+### Patch Changes
+
+- [`0c7c686`](https://github.com/lisachandra/sandcastle/commit/0c7c686f574403ca7d6a1f3813203bc7a6c2285c) Thanks [@lisachandra](https://github.com/lisachandra)! - Keep a marker-backed zcode phase alive when a clean turn ends without the completion marker. A
+  headless wrapper has no host to deliver background-command notifications, so an agent that started a
+  long verification detached and ended its turn waiting was treated as a finished phase: the runner
+  failed it with `MissingCompletionMarkerError`, and one integration review retried the same
+  conversation for about an hour while its test battery kept running. The zcode wrapper now sends a
+  focused follow-up in the same session — background notifications never arrive; poll detached work
+  before ending — until the marker exists or the continuation cap is reached. The cap is
+  `ZCODE_SANDCASTLE_MAX_COMPLETION_CONTINUATIONS` (default 8, `0` restores one turn). The shared
+  completion block and the integration-review prompt now state the one-turn contract too, so a model
+  does not rely on a notification that no headless run can send.
+
+- [`e708226`](https://github.com/lisachandra/sandcastle/commit/e708226aa219f4f5b25063827983d6e4e3e843bc) Thanks [@lisachandra](https://github.com/lisachandra)! - Recover clean agent exits that omit a completion marker with one immediate, same-session reminder before normal retry/backoff. Preserve the original phase requirements and remaining time budget, and never manufacture completion markers. Apply the shared recovery path to design, implementation, review, planners, grouped execution, and integration while retaining structured-output, approval, and checkpoint gates.
+
+- [`ff4deb6`](https://github.com/lisachandra/sandcastle/commit/ff4deb6708722767e4b9b17d3889b8f5df01e7b6) Thanks [@lisachandra](https://github.com/lisachandra)! - Reclaim a published execution group's shared worktree when its only remaining dirt is setup-generated submodule content. `publishGroup` decided retention from full `git status`, so a lockfile written inside a submodule the superproject still records at an unchanged commit read as uncommitted work no branch could carry; every grouped run under `--push-and-delete` therefore stayed `published` with `cleanupPending` and kept its checkout forever. Retention now uses `dirtyPaths`, the tracked-only predicate `queue clean` and the per-member reclaim already share.
+
+- [`1721c61`](https://github.com/lisachandra/sandcastle/commit/1721c611ac3991aa50912fe51f430020382dc790) Thanks [@lisachandra](https://github.com/lisachandra)! - Reconcile dirty execution-group worktrees in the existing agent session instead of aborting solely on uncommitted changes. Require exact path-level reasons tied to HEAD, diffs, untracked contents, and nested submodule state, or commit group-owned corrections. Keep checkpoints provisional until phase reconciliation and retain dirty published worktrees rather than deleting excluded work during push-and-delete.
+
+- [`357aa36`](https://github.com/lisachandra/sandcastle/commit/357aa36c46ed1a5c0b4af0fdc3fc1ac1c10bc16e) Thanks [@lisachandra](https://github.com/lisachandra)! - Grouped execution now writes one ordinary per-issue plan for every member at `.sandcastle/plans/<issue>.md`, in the single-issue design format, instead of a combined JSON document under `.sandcastle-group-plans/`. The planner returns only a `<selection>` (ordered issues and the boundary), which the execution ledger stores as `selection`; acceptance criteria stay on the issues. Group design must leave a plan for every member before implementation starts.
+
+- [`1721c61`](https://github.com/lisachandra/sandcastle/commit/1721c611ac3991aa50912fe51f430020382dc790) Thanks [@lisachandra](https://github.com/lisachandra)! - Allow grouped batches to resume a completed prefix after the initial base branch advances, validating the recorded original base against both histories. Preserve strict ancestry checks between completed members and refuse missing or invalid original-base evidence when the current base is not already contained.
+
+- [`357aa36`](https://github.com/lisachandra/sandcastle/commit/357aa36c46ed1a5c0b4af0fdc3fc1ac1c10bc16e) Thanks [@lisachandra](https://github.com/lisachandra)! - A new commit no longer restarts finished work. The group planner keeps a valid selection when HEAD moves during planning, and reconciliation commits no longer force a replan. Commits after a group or integration review reopen only the review, which receives `{{REVIEW_SCOPE}}` pointing at `git diff <previous review head>..HEAD` instead of re-reviewing everything; published group member refs fast-forward to the newly reviewed head. Grouped members whose branch moved forward past the reviewed head stay complete, following `review.requireReviewedHead` like individual issues. `queue land` merges a member branch that only gained commits, or a new tail that carries every composed member, into the existing composition instead of demanding `--recompose`; only rewritten, rewound, or dropped members still require a rebuild. An open PR is pushed to when `--create-pr` re-lands a composition that gained commits.
+
+- [`1721c61`](https://github.com/lisachandra/sandcastle/commit/1721c611ac3991aa50912fe51f430020382dc790) Thanks [@lisachandra](https://github.com/lisachandra)! - Align grouped planner instructions with the structured plan schema and preserve structured-output errors even when a completion marker exists. Route schema failures through bounded same-session planner corrections with actionable field diagnostics instead of accepting an empty phase result.
+
+- [`05e0489`](https://github.com/lisachandra/sandcastle/commit/05e0489af9fb883c22beee333dc21677717c10a3) Thanks [@lisachandra](https://github.com/lisachandra)! - Back up grouped executions from their exact reviewed commit without rerunning integration-oriented push hooks.
+
+- [`1721c61`](https://github.com/lisachandra/sandcastle/commit/1721c611ac3991aa50912fe51f430020382dc790) Thanks [@lisachandra](https://github.com/lisachandra)! - Expose bounded read-only local session evidence without Desktop project registration. Draft integration PR bodies through the repository PR skill before authorized publication, cache drafts against committed inputs and review evidence, and refuse publication if drafting changes the worktree. Keep deterministic issue-closing directives and existing merge-safety guards.
+
+- [`e708226`](https://github.com/lisachandra/sandcastle/commit/e708226aa219f4f5b25063827983d6e4e3e843bc) Thanks [@lisachandra](https://github.com/lisachandra)! - Use writable setup log handles for Windows shell children while preserving previous output.
+
+- [`87f4173`](https://github.com/lisachandra/sandcastle/commit/87f417300a974c1130b0fb2c20833093860275af) Thanks [@lisachandra](https://github.com/lisachandra)! - Keep a zcode phase from retrying forever on a reasoning effort its model does not register. `xhigh` is now lowered to `high` only for models that do not declare `xhigh`, so a model such as `claude-sonnet-5-5` (`xhigh|max`) keeps the effort it was configured with instead of failing `session/setModel` on every resume. The model preflight now also reads the levels installed configs declare under `config.modelConfigRules`, so it rejects an unsupported effort before a run starts. An "effort is not supported" or "level is required" error from zcode now ends the phase instead of being retried, and the retry log skips the wrapper's banner lines so it shows the cause.
+
 ## 2.0.0
 
 ### Major Changes
