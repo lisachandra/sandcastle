@@ -115,19 +115,6 @@ describe("diracAgent", () => {
 		assert.doesNotMatch(command.command, /--reasoning-effort xhigh/);
 	});
 
-	test("resolveBackendEffort keeps max for dirac/claude-code/zcode, maps to xhigh elsewhere", () => {
-		assert.equal(resolveBackendEffort("max", "dirac"), "max");
-		assert.equal(resolveBackendEffort("max", "claude-code"), "max");
-		assert.equal(resolveBackendEffort("max", "zcode"), "max");
-		assert.equal(resolveBackendEffort("xhigh", "zcode"), "high");
-		assert.equal(resolveBackendEffort("high", "zcode"), "high");
-		assert.equal(resolveBackendEffort("low", "zcode"), "low");
-		assert.equal(resolveBackendEffort("max", "pi"), "xhigh");
-		assert.equal(resolveBackendEffort("max", "codex"), "xhigh");
-		assert.equal(resolveBackendEffort("max"), "xhigh");
-		assert.equal(resolveBackendEffort("high", "dirac"), "high");
-	});
-
 	test("resolveBackendEffort keeps xhigh only for a zcode model that declares it", () => {
 		// claude-sonnet-5-5 registers xhigh|max, so lowering xhigh to high would be refused.
 		assert.equal(resolveBackendEffort("xhigh", "zcode", ["max", "xhigh"]), "xhigh");
@@ -152,6 +139,69 @@ describe("createAgent", () => {
 		"pi",
 		"zcode",
 	];
+
+	test("createAgent and resolveBackendEffort drive the upstream table while preserving dirac and zcode exceptions", () => {
+		assert.equal(resolveBackendEffort("max", "dirac"), "max");
+		assert.equal(resolveBackendEffort("max", "claude-code"), "max");
+		assert.equal(resolveBackendEffort("max", "zcode"), "max");
+		assert.equal(resolveBackendEffort("xhigh", "zcode"), "high");
+		assert.equal(resolveBackendEffort("high", "zcode"), "high");
+		assert.equal(resolveBackendEffort("low", "zcode"), "low");
+		assert.equal(resolveBackendEffort("max", "pi"), "xhigh");
+		assert.equal(resolveBackendEffort("max", "codex"), "xhigh");
+		assert.equal(resolveBackendEffort("max", "copilot"), "high");
+		assert.equal(resolveBackendEffort("xhigh", "copilot"), "high");
+		assert.equal(resolveBackendEffort("low", "copilot"), "low");
+		assert.equal(resolveBackendEffort("max", "cursor"), "max");
+		assert.equal(resolveBackendEffort("max", "opencode"), "max");
+		assert.equal(resolveBackendEffort("max"), "xhigh");
+		assert.equal(resolveBackendEffort("high", "dirac"), "high");
+
+		const stubProvider = (name: string) => ({
+			buildPrintCommand: () => ({ command: "stub", stdin: "prompt" }),
+			captureSessions: false,
+			env: {},
+			name,
+			parseStreamLine: () => [],
+		});
+		io.claudeCode = ((model: string) =>
+			stubProvider(`claude-code:${model}`)) as unknown as typeof io.claudeCode;
+		io.codex = ((model: string) =>
+			stubProvider(`codex:${model}`)) as unknown as typeof io.codex;
+		io.copilot = ((model: string) =>
+			stubProvider(`copilot:${model}`)) as unknown as typeof io.copilot;
+		io.cursor = ((model: string) =>
+			stubProvider(`cursor:${model}`)) as unknown as typeof io.cursor;
+		io.opencode = ((model: string) =>
+			stubProvider(`opencode:${model}`)) as unknown as typeof io.opencode;
+		io.pi = ((model: string) => stubProvider(`pi:${model}`)) as unknown as typeof io.pi;
+
+		const warnings: Array<string> = [];
+		const originalWarn = console.warn;
+		console.warn = (...args: Array<unknown>) => {
+			warnings.push(args.map(String).join(" "));
+		};
+
+		try {
+			createAgent("claude-code", "m", "max", MARKER);
+			createAgent("codex", "m", "max", MARKER);
+			createAgent("codex", "m", "high", MARKER);
+			createAgent("pi", "m", "max", MARKER);
+			createAgent("copilot", "m", "max", MARKER);
+			createAgent("cursor", "m", "max", MARKER);
+			createAgent("opencode", "m", "low", MARKER);
+		} finally {
+			console.warn = originalWarn;
+		}
+
+		assert.deepEqual(warnings, [
+			'  ⚠ Effort "max" is not supported by codex; using "xhigh" (highest supported).',
+			'  ⚠ Effort "max" is not supported by pi; using "xhigh" (highest supported).',
+			'  ⚠ Effort "max" is not supported by copilot; using "high" (highest supported).',
+			'  ⚠ Effort "max" is not supported by cursor; ignoring.',
+			'  ⚠ Effort "low" is not supported by opencode; ignoring.',
+		]);
+	});
 
 	test("returns a marker-wrapped provider for every backend", () => {
 		const stubProvider = <T>(name: string) =>
