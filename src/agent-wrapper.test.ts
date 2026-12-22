@@ -6,6 +6,9 @@ import { join } from "node:path";
 import { describe, test } from "vitest";
 
 import { packageRoot } from "./runtime.js";
+import { registerTestHooks } from "./test-helpers.js";
+
+registerTestHooks();
 
 const wrapperPath = join(packageRoot, "assets", "agent-wrapper.sh").replaceAll("\\", "/");
 

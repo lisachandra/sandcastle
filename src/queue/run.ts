@@ -18,26 +18,15 @@
  * `--no-resume` forces a clean re-run of every member.
  */
 
-import { CancelError, cancellation, cancelledExitCode, installCancelHandlers } from "../cancel.js";
+import { cancelledExitCode } from "../cancel.js";
 import type { CliOptions } from "../cli.js";
-import type { AgentProfile } from "../config.js";
-import { config, io } from "../runtime.js";
-import { runSequentialIssues } from "../sequential.js";
-import { isIssueApproved, isIssueComplete } from "../state.js";
 import { applyBootstrap, proposeBootstrap } from "./bootstrap.js";
-import { inspectChainSequences } from "./chain.js";
-import { sequenceGateNames, unmetIntegrationGates } from "./gates.js";
-import { runQueueLand } from "./land.js";
-import { acquireDispatchLease, type LeaseHandle } from "./lease.js";
-import { fetchLiveQueueState, type LiveQueueState } from "./live.js";
-import { acquireQueueLock, batchLockName, runLockName } from "./lock.js";
-import { type QueueManifest, readQueueManifest, referencedIssues } from "./manifest.js";
+import { createQueueContext, loadQueueState, type QueueContext } from "./context.js";
+import type { LiveQueueState } from "./live.js";
+import { batchLockName, runLockName } from "./lock.js";
+import type { QueueManifest } from "./manifest.js";
 import { clearAfterReferences, deleteSequence, removeIssue } from "./mutations.js";
-import { emitJson, emitText } from "./output.js";
-import { transactQueueManifest } from "./persist.js";
-import { isLaneChild, type PoolHooks, type PoolResult, runParallelPool } from "./pool.js";
-import { profileByName, profileForLane, resolveLaneAgents } from "./profile.js";
-import { computeQueueView } from "./render.js";
+import type { PoolHooks, PoolResult } from "./pool.js";
 import { pendingMembers, selectNextBatch, sequenceTail } from "./schedule.js";
 
 /**
@@ -57,65 +46,6 @@ export type QueueDispatch = (
 	remaining?: number,
 ) => Promise<ReadonlyArray<string>>;
 
-const defaultDispatch: QueueDispatch = async (name, issues, options, resume, remaining) => {
-	if (options.grouped ?? config.execution.mode === "grouped") {
-		const { runGroupedBatch } = await import("../execution/run.js");
-		return runGroupedBatch(name, issues, options, remaining);
-	}
-	const results = await runSequentialIssues(
-		issues,
-		options.base,
-		options.model,
-		options.effort,
-		options.agentBackend,
-		resume,
-		{
-			...(remaining !== undefined ? { budget: remaining } : {}),
-			/*
-			 * Under `--json` stdout is the machine channel, so setup chatter goes to stderr like
-			 * every other human line in this command group.
-			 */
-			emit: options.jsonOut ? console.error : undefined,
-			ignoreSetup: options.ignoreSetup,
-			/*
-			 * Live dispatch: the runner re-reads this batch's member order before each member, so a
-			 * follow-up a review registers mid-run dispatches next, chained from the member whose
-			 * review filed it — not on a re-fire replay that chains past the insertion.
-			 */
-			nextOrder: () =>
-				readQueueManifest().sequences.find((entry) => entry.name === name)?.issues,
-			pushAndDelete: options.pushAndDelete === true,
-			/*
-			 * The lane's profile name and the raw per-step flags travel with the member so a live
-			 * config reload recomputes the same effective steps this dispatch started from. Without
-			 * them a reload would see the resolved `steps` — already folded through both — and could
-			 * no longer tell a CLI flag from a config value.
-			 */
-			...(options.queueProfile === undefined ? {} : { queueProfile: options.queueProfile }),
-			setupOutput: options.setupOutput,
-			singleSession: options.singleSession,
-			skipSetup: options.skipSetup,
-			...(options.stepOverrides === undefined
-				? {}
-				: { stepOverrides: options.stepOverrides }),
-			steps: options.steps,
-			strictChain: options.strictChain === true || config.queue.strictChain === true,
-		},
-	);
-	return results.map((result) => result.issue);
-};
-
-export interface QueueRunDeps {
-	/** Replaces chain-drift computation for one invocation. */
-	chain?: QueueChain;
-	/** Replaces the sequential workflow for one invocation. */
-	dispatch?: QueueDispatch;
-	/** Replaces the hand-off attempt for one invocation. */
-	land?: QueueLand;
-	/** Replaces the parallel lane pool for one invocation. */
-	pool?: QueuePool;
-}
-
 /**
  * Lane-pool seam: production runs one child per batch, tests inject the outcome.
  *
@@ -128,59 +58,49 @@ export type QueuePool = (options: CliOptions, hooks?: PoolHooks) => Promise<Pool
 /** Chain-drift seam: production walks member branches with git ancestry, tests inject lines. */
 export type QueueChain = (manifest: QueueManifest) => Array<string>;
 
-/** Fetches the ready backlog and its blocked-by edges in one pass. */
-function loadBacklogLive(): LiveQueueState {
-	return fetchLiveQueueState({
-		humanLabel: config.labels.readyForHuman,
-		numbers: new Set<string>(),
-		readyLabel: config.labels.readyForAgent,
-	});
-}
-
 /** Proposes — or with `--apply` writes — queue placements for the open ready backlog. */
-export function runQueueBootstrap(options: CliOptions): void {
-	const live = loadBacklogLive();
-	const proposal = proposeBootstrap({ live, manifest: readQueueManifest() });
+export function runQueueBootstrap(options: CliOptions, context: QueueContext): void {
+	const { live, manifest } = loadQueueState(context);
+	const proposal = proposeBootstrap({ live, manifest });
 	if (options.jsonOut) {
-		emitJson(proposal);
+		context.output.json(proposal);
 	}
 
-	emitText(
-		options,
+	context.output.line(
 		`  Proposal: ${proposal.sequences.length} sequence(s), ${proposal.placements.length} blocked issue(s) placed, ${proposal.deferrals.length} deferred`,
 	);
 	for (const sequence of proposal.sequences) {
-		emitText(options, `    ${sequence.name}: ${sequence.issues.join(", ")}`);
+		context.output.line(`    ${sequence.name}: ${sequence.issues.join(", ")}`);
 	}
 
 	for (const placement of proposal.placements) {
 		const blockers = placement.blockers.map((blocker) => `#${blocker}`).join(", ");
-		emitText(options, `    #${placement.issue} → ${placement.sequence} (after ${blockers})`);
+		context.output.line(`    #${placement.issue} → ${placement.sequence} (after ${blockers})`);
 	}
 
 	for (const deferral of proposal.deferrals) {
-		emitText(options, `    #${deferral.issue} left unplaced: ${deferral.reason}`);
+		context.output.line(`    #${deferral.issue} left unplaced: ${deferral.reason}`);
 	}
 
 	if (options.queueApply !== true) {
-		emitText(options, "  (proposal only — pass --apply to write it)");
+		context.output.line("  (proposal only — pass --apply to write it)");
 		return;
 	}
 
-	transactQueueManifest(options, (manifest) => {
+	context.transact(options, (current) => {
 		// Proposed again inside the lock so a concurrent write cannot be applied against stale state.
-		const applied = proposeBootstrap({ live, manifest });
+		const applied = proposeBootstrap({ live, manifest: current });
 		return {
 			message: `  ✓ Applied bootstrap: ${applied.sequences.length} sequence(s), ${applied.placements.length} blocked issue(s) placed`,
-			next: applyBootstrap(manifest, applied),
+			next: applyBootstrap(current, applied),
 			summary: "bootstrap the queue",
 		};
 	});
 }
 
 /** Whether an issue landed: every phase complete and the review approved. */
-function isLanded(issue: string): boolean {
-	return isIssueComplete(issue) && isIssueApproved(issue);
+function isLanded(issue: string, context: QueueContext): boolean {
+	return context.isIssueComplete(issue) && context.isIssueApproved(issue);
 }
 
 /** What one batch's hand-off attempt produced. */
@@ -221,31 +141,6 @@ interface QueueRunSummary {
 	nothingToRun: boolean;
 }
 
-/**
- * - Lands a freshly dispatched batch when `--land` asked for it.
- * - @param options - Parsed CLI options; `--create-pr` decides whether the PR is opened or printed.
- * - @param name - Batch name to compose and hand over.
- * - @returns Whether the hand-off completed; a failure is recorded and fails the invocation.
- * - @remarks A failed land does not stop the invocation: the integration manifest keeps the failure
- *   and the loop moves to the next batch that is not gated on it, so one blocked composition cannot
- *   strand the rest of the queue. It reports the failure instead, because a batch whose hand-off
- *   failed is still open on GitHub.
- */
-async function landBatch(options: CliOptions, name: string): Promise<LandOutcome> {
-	try {
-		await runQueueLand({ ...options, integrationName: name });
-		return { ok: true };
-	} catch (err) {
-		const error = String(err);
-		emitText(options, `  ⚠ Could not land "${name}": ${error}`);
-		emitText(
-			options,
-			`    Inspect it with \`pnpm sandcastle integration-status --name ${name}\`, then retry with \`pnpm sandcastle queue land --name ${name}\`.`,
-		);
-		return { error, ok: false };
-	}
-}
-
 /** Members of every batch that GitHub has closed: the batch has landed and they can leave. */
 function closedMembers(manifest: QueueManifest, live: LiveQueueState): Array<string> {
 	return manifest.sequences
@@ -257,6 +152,7 @@ function closedMembers(manifest: QueueManifest, live: LiveQueueState): Array<str
  * - Removes members GitHub has closed, so a landed batch stops being drift.
  * - @param options - Parsed CLI options; `--dry-run` reports without writing.
  * - @param closed - Member numbers to remove, from {@link closedMembers}.
+ * - @param context - The injected transaction and output collaborators.
  * - @remarks Keyed on the merge, never on a completed hand-off. A composed batch keeps its members —
  *   and its place in the queue — until the pull request actually lands, so a pull request that is
  *   still open, or that is closed without merging, leaves the batch intact and recoverable instead
@@ -264,8 +160,12 @@ function closedMembers(manifest: QueueManifest, live: LiveQueueState): Array<str
  *   empty batch is drift) and nothing waits on it any more, so its `after` gates are cleared rather
  *   than left to dangle.
  */
-function pruneClosed(options: CliOptions, closed: ReadonlyArray<string>): void {
-	transactQueueManifest(options, (manifest) => {
+function pruneClosed(
+	options: CliOptions,
+	closed: ReadonlyArray<string>,
+	context: QueueContext,
+): void {
+	context.transact(options, (manifest) => {
 		let next = manifest;
 		const removed: Array<string> = [];
 		for (const issue of closed) {
@@ -304,40 +204,43 @@ function pruneClosed(options: CliOptions, closed: ReadonlyArray<string>): void {
  * exhausted queue from a batch that needs a human.
  *
  * @param options - Parsed CLI options.
- * @param deps - Dispatch seam; defaults to the sequential workflow.
+ * @param context - The injected collaborators; defaults to the production context for this
+ *   invocation.
  * @rejects {Error} When no model is configured, another dispatcher holds the run lock, or a batch's
  * sequential run fails.
  */
-export async function runQueueRun(options: CliOptions, deps: QueueRunDeps = {}): Promise<void> {
+export async function runQueueRun(
+	options: CliOptions,
+	context: QueueContext = createQueueContext(options),
+): Promise<void> {
 	/*
 	 * Installed here, not at module load: only a dispatch owns locks and a lease worth releasing, and
 	 * `queue serve` prints "Ctrl+C stops it" and depends on Node's default terminate. A lane child
 	 * installs its own handlers, which is what makes killing the lane a graceful stop rather than a
 	 * hard one.
 	 */
-	const disposeCancelHandlers = installCancelHandlers(() => {
-		emitText(
-			options,
+	const disposeCancelHandlers = context.installCancelHandlers(() => {
+		context.output.line(
 			"  ⏹ Cancelling — releasing locks and the dispatch lease (Ctrl+C again to hard-kill).",
 		);
 	});
 
 	try {
-		await runQueueCommandImpl(options, deps);
+		await runQueueCommandImpl(options, context);
 	} finally {
 		disposeCancelHandlers();
 	}
 }
 
 /** The dispatch itself, with the signal handlers already installed. */
-async function runQueueCommandImpl(options: CliOptions, deps: QueueRunDeps): Promise<void> {
+async function runQueueCommandImpl(options: CliOptions, context: QueueContext): Promise<void> {
 	if (options.queueOnce === true) {
-		await runQueueOnce(options, deps.dispatch ?? defaultDispatch);
+		await runQueueOnce(options, context);
 		return;
 	}
 
-	if ((options.queueParallel ?? config.queue.parallel) > 1) {
-		await runQueueParallel(options, deps);
+	if (context.parallelLimit(options) > 1) {
+		await runQueueParallel(options, context);
 		return;
 	}
 
@@ -346,8 +249,8 @@ async function runQueueCommandImpl(options: CliOptions, deps: QueueRunDeps): Pro
 	 * runs on a model the lanes don't. Resolving lane 0 unconditionally made `--profile deep` a silent
 	 * no-op for a serial `queue run`, which then disagreed with the same flag under a pool.
 	 */
-	const profile = profileOf(options);
-	const resolved = profile === undefined ? options : withLaneAgents(options, profile);
+	const profile = context.profileFor(options);
+	const resolved = profile === undefined ? options : context.applyProfile(options, profile);
 
 	assertModels(resolved);
 
@@ -357,76 +260,23 @@ async function runQueueCommandImpl(options: CliOptions, deps: QueueRunDeps): Pro
 	 * writes nothing, so it neither needs nor should take a remote lock a human might then have to
 	 * clear.
 	 */
-	const lease = leaseFor(options);
-	const release = acquireQueueLock({ name: runLockName });
+	const lease = context.lease(options);
+	const release = context.lock(runLockName);
 	let summary: QueueRunSummary;
 	try {
-		summary = await runQueueLoop(
-			resolved,
-			deps.chain,
-			deps.dispatch ?? defaultDispatch,
-			deps.land ?? landBatch,
-			lease.lost,
-		);
+		summary = await runQueueLoop(resolved, context, lease.lost);
 	} finally {
 		release();
 		lease.release();
 	}
 
-	reportQueueRun(resolved, summary);
-}
-
-/**
- * - Acquires the cross-machine lease when this invocation dispatches, or a no-op handle when it does
- *   not.
- * - @param options - Parsed CLI options; `--no-lease` and `--lease-strict` override the config.
- * - @returns A handle whose `release` is safe to call unconditionally.
- * - @remarks A `--dry-run` takes no lease: it has no work to protect, and a lease held by a run that
- *   dispatches nothing would only make a real run refuse. `--once` is a lane child whose parent
- *   already holds the lease, so taking one there would deadlock against itself.
- */
-function leaseFor(options: CliOptions): LeaseHandle {
-	if (options.dryRun === true || options.queueOnce === true) {
-		return { kind: "local", lost: () => false, release: () => undefined };
-	}
-
-	const mode =
-		options.queueLease === undefined
-			? config.queue.lease
-			: options.queueLease
-				? "strict"
-				: "off";
-	const lease = acquireDispatchLease({ mode });
-	if (lease.kind === "lease") {
-		emitText(options, "  ✓ Dispatch lease held");
-	}
-
-	return lease;
-}
-
-/**
- * - Overlays a catalog profile's model and harness onto a run's options.
- * - @param options - Parsed CLI options.
- * - @param profile - The profile this lane runs.
- * - @returns Options whose workflow default and per-step map come from that profile.
- * - @remarks `runSequentialIssues` needs no new parameter: everything it reads about the model
- *   arrives through these fields, so a lane differs from a serial run only in what this returns.
- */
-function withLaneAgents(options: CliOptions, profile: AgentProfile): CliOptions {
-	const lane = resolveLaneAgents(config, profile, options.steps);
-	return {
-		...options,
-		agentBackend: lane.agentBackend,
-		effort: lane.effort,
-		model: lane.model,
-		steps: { ...options.steps, ...lane.steps },
-	};
+	reportQueueRun(resolved, summary, context);
 }
 
 /**
  * - Runs exactly one batch and stops.
  * - @param options - Parsed CLI options; `--name` names the batch.
- * - @param dispatch - The sequential workflow.
+ * - @param context - The injected dispatch, lock, state, output, and exit collaborators.
  * - @throws {Error} When `--name` does not name a batch in the manifest, or the resolved steps name
  *   no model.
  * - @remarks This is a `--parallel` lane's entry point. It deliberately skips pruning, gate
@@ -437,30 +287,30 @@ function withLaneAgents(options: CliOptions, profile: AgentProfile): CliOptions 
  *
  * @rejects {Error} When the batch's sequential run fails or a member is blocked.
  */
-async function runQueueOnce(options: CliOptions, dispatch: QueueDispatch): Promise<void> {
+async function runQueueOnce(options: CliOptions, context: QueueContext): Promise<void> {
 	const name = options.integrationName ?? "";
-	const sequence = readQueueManifest().sequences.find((entry) => entry.name === name);
+	const sequence = context.readManifest().sequences.find((entry) => entry.name === name);
 	if (sequence === undefined) {
 		throw new Error(`--once names batch "${name}", which the queue manifest does not define.`);
 	}
 
 	if (sequence.issues.length === 0) {
-		emitText(options, `  ⏹ Batch "${name}" has no members.`);
+		context.output.line(`  ⏹ Batch "${name}" has no members.`);
 		return;
 	}
 
-	const profile = profileOf(options);
-	const resolved = profile === undefined ? options : withLaneAgents(options, profile);
+	const profile = context.profileFor(options);
+	const resolved = profile === undefined ? options : context.applyProfile(options, profile);
 	assertModels(resolved);
 
-	const release = acquireQueueLock({ name: batchLockName(name) });
+	const release = context.lock(batchLockName(name));
 	try {
 		let processed: ReadonlyArray<string>;
 		try {
-			processed = await dispatch(
+			processed = await context.dispatch(
+				resolved,
 				name,
 				sequence.issues,
-				resolved,
 				options.noResume !== true,
 				options.maxIssues,
 			);
@@ -471,12 +321,12 @@ async function runQueueOnce(options: CliOptions, dispatch: QueueDispatch): Promi
 			 * neither is what an operator's stop means. Same rule as the serial loop, and the `finally`
 			 * below is why the batch lock comes back either way.
 			 */
-			if (err instanceof CancelError || cancellation.requested()) {
+			if (context.isCancellationError(err) || context.cancelled()) {
 				if (options.jsonOut === true) {
-					emitJson({ batch: name, cancelled: true, issues: [], kind: "once" });
+					context.output.json({ batch: name, cancelled: true, issues: [], kind: "once" });
 				}
 
-				io.exit(cancelledExitCode);
+				context.exit(cancelledExitCode);
 			}
 
 			throw err;
@@ -486,28 +336,25 @@ async function runQueueOnce(options: CliOptions, dispatch: QueueDispatch): Promi
 		 * A cancelled lane exits 130 rather than 0. The parent reads a zero exit as "this batch is
 		 * finished", so reporting success here would let a cancelled batch be landed.
 		 */
-		if (cancellation.requested()) {
+		if (context.cancelled()) {
 			if (options.jsonOut === true) {
-				emitJson({ batch: name, cancelled: true, issues: processed, kind: "once" });
+				context.output.json({
+					batch: name,
+					cancelled: true,
+					issues: processed,
+					kind: "once",
+				});
 			}
 
-			io.exit(cancelledExitCode);
+			context.exit(cancelledExitCode);
 		}
 
 		if (options.jsonOut === true) {
-			emitJson({ batch: name, issues: processed, kind: "once" });
+			context.output.json({ batch: name, issues: processed, kind: "once" });
 		}
 	} finally {
 		release();
 	}
-}
-
-/** The profile a run should execute with: `--profile`, else lane 0 of the catalog. */
-function profileOf(options: CliOptions): undefined | AgentProfile {
-	return (
-		profileByName(config.agents.catalog, options.queueProfile) ??
-		profileForLane(config.agents.catalog, 0)
-	);
 }
 
 /**
@@ -530,7 +377,8 @@ function assertModels(options: CliOptions): void {
 /**
  * - Runs ready batches through the lane pool and reports the outcome.
  * - @param options - Parsed CLI options.
- * - @param deps - Seams for the tests.
+ * - @param context - The injected lease, pool, lock, hand-off, cancellation, and output
+ *   collaborators.
  * - @remarks The parent holds `runLockName` for the whole pool, exactly as the serial loop does: that
  *   is what keeps a second dispatcher from reserving a batch a lane is already running. Each child
  *   additionally takes its own batch lock.
@@ -543,13 +391,13 @@ function assertModels(options: CliOptions): void {
  *
  * @rejects {Error} When this process is a lane child, which must never open a second pool.
  */
-async function runQueueParallel(options: CliOptions, deps: QueueRunDeps): Promise<void> {
+async function runQueueParallel(options: CliOptions, context: QueueContext): Promise<void> {
 	/*
 	 * A lane child must never fan out again. `--once` is what keeps a child single-batch, but the
 	 * marker is the guard: if the flag were ever forwarded or dropped, a child holding `--parallel`
 	 * would spawn grandchildren competing for the same manifest and the same worktrees.
 	 */
-	if (isLaneChild()) {
+	if (context.isLaneChild()) {
 		throw new Error(
 			"This process is a --parallel lane child and cannot run a pool of its own; lanes spawn from the parent only.",
 		);
@@ -560,8 +408,7 @@ async function runQueueParallel(options: CliOptions, deps: QueueRunDeps): Promis
 	 * request, which is exactly the work a second dispatcher must not duplicate. It is released only
 	 * after the last hand-off settles, including the ones a still-running pool has not handed over yet.
 	 */
-	const lease = leaseFor(options);
-	const land = deps.land ?? landBatch;
+	const lease = context.lease(options);
 	const landFailures: Array<HandOffFailure> = [];
 
 	/**
@@ -582,11 +429,13 @@ async function runQueueParallel(options: CliOptions, deps: QueueRunDeps): Promis
 	const drain = async (): Promise<void> => {
 		try {
 			for (let batch = pending.shift(); batch !== undefined; batch = pending.shift()) {
-				const outcome = await land(options, batch).catch(
-					(err: unknown): LandOutcome => ({ error: String(err), ok: false }),
-				);
+				const outcome = await context
+					.landBatch(options, batch)
+					.catch((err: unknown): LandOutcome => ({ error: String(err), ok: false }));
 				if (options.jsonOut === true) {
-					emitJson({ handOff: { batch, error: outcome.error, ok: outcome.ok } });
+					context.output.json({
+						handOff: { batch, error: outcome.error, ok: outcome.ok },
+					});
 				}
 
 				if (!outcome.ok) {
@@ -599,7 +448,7 @@ async function runQueueParallel(options: CliOptions, deps: QueueRunDeps): Promis
 			 * mid-run would surface as an unhandled rejection with no caller to blame. `land` already
 			 * converts its own failures into an outcome; this only catches the reporting around it.
 			 */
-			emitText(options, `  ⚠ A hand-off could not be reported: ${String(err)}`);
+			context.output.line(`  ⚠ A hand-off could not be reported: ${String(err)}`);
 		} finally {
 			draining = undefined;
 		}
@@ -623,7 +472,7 @@ async function runQueueParallel(options: CliOptions, deps: QueueRunDeps): Promis
 	 */
 	const hooks: PoolHooks = {
 		onCompleted: (finished) => {
-			if (options.land === true && cancellation.requested() !== true) {
+			if (options.land === true && context.cancelled() !== true) {
 				handOff(finished.batch);
 			}
 		},
@@ -634,15 +483,11 @@ async function runQueueParallel(options: CliOptions, deps: QueueRunDeps): Promis
 	 * announces — so a pool that throws still releases it. The run lock is narrower: it is what keeps a
 	 * second dispatcher from reserving a batch, and a composition does not reserve anything.
 	 */
-	let pool: Awaited<ReturnType<typeof runParallelPool>>;
+	let pool: PoolResult;
 	try {
-		const release = acquireQueueLock({ name: runLockName });
+		const release = context.lock(runLockName);
 		try {
-			pool = await (
-				deps.pool ??
-				((poolOptions, poolHooks) =>
-					runParallelPool(poolOptions, undefined, lease.lost, poolHooks))
-			)(options, hooks);
+			pool = await context.pool(options, hooks, lease.lost);
 		} finally {
 			release();
 		}
@@ -681,24 +526,33 @@ async function runQueueParallel(options: CliOptions, deps: QueueRunDeps): Promis
 		error: failure.error ?? "",
 	}));
 
-	reportQueueRun(options, {
-		cancelled: pool.cancelled,
-		dispatchFailures,
-		failures: landFailures,
-		nothingToRun: pool.batches.length === 0,
-	});
+	reportQueueRun(
+		options,
+		{
+			cancelled: pool.cancelled,
+			dispatchFailures,
+			failures: landFailures,
+			nothingToRun: pool.batches.length === 0,
+		},
+		context,
+	);
 }
 
 /**
  * - Turns a loop summary into the invocation's exit code.
  * - @param options - Parsed CLI options.
  * - @param summary - What the loop did.
+ * - @param context - The injected output and exit collaborators.
  * - @remarks Exit 1 when nothing could fire: "nothing can fire" is a failure for a dispatcher, and a
  *   typo in `--name` and an exhausted queue both need to be visible to whatever scripted the run.
  *   Exit 2 when a hand-off failed, which is the one case 1 would misreport: the batch needs a human
  *   before the queue moves on.
  */
-function reportQueueRun(options: CliOptions, summary: QueueRunSummary): void {
+function reportQueueRun(
+	options: CliOptions,
+	summary: QueueRunSummary,
+	context: QueueContext,
+): void {
 	/*
 	 * A cancellation is reported before any failure and always wins the exit code. The operator asked
 	 * to stop, so whatever a batch left behind is expected, not something to report as a failure and
@@ -706,21 +560,20 @@ function reportQueueRun(options: CliOptions, summary: QueueRunSummary): void {
 	 */
 	if (summary.cancelled === true) {
 		if (options.jsonOut) {
-			emitJson({ cancelled: true, kind: "cancel" });
+			context.output.json({ cancelled: true, kind: "cancel" });
 		} else {
-			emitText(
-				options,
+			context.output.line(
 				"  ⏹ Cancelled; locks and the dispatch lease were released. Re-run to resume.",
 			);
 		}
 
-		io.exit(cancelledExitCode);
+		context.exit(cancelledExitCode);
 	}
 
 	const dispatchFailures = summary.dispatchFailures ?? [];
 	if (summary.failures.length === 0 && dispatchFailures.length === 0) {
 		if (summary.nothingToRun) {
-			io.exit(1);
+			context.exit(1);
 		}
 
 		return;
@@ -736,33 +589,35 @@ function reportQueueRun(options: CliOptions, summary: QueueRunSummary): void {
 			...dispatchFailures.map((failure) => ({ ...failure, kind: "dispatch" })),
 			...summary.failures.map((failure) => ({ ...failure, kind: "handOff" })),
 		];
-		emitJson({ failures, handOff: summary.failures.length > 0 ? "failed" : undefined });
+		context.output.json({
+			failures,
+			handOff: summary.failures.length > 0 ? "failed" : undefined,
+		});
 	} else {
 		if (dispatchFailures.length > 0) {
 			const names = dispatchFailures.map((failure) => failure.batch).join(", ");
-			emitText(options, `  ✗ ${dispatchFailures.length} batch failure(s): ${names}`);
+			context.output.line(`  ✗ ${dispatchFailures.length} batch failure(s): ${names}`);
 			for (const failure of dispatchFailures) {
-				emitText(options, `    ${failure.batch}: ${failure.error}`);
+				context.output.line(`    ${failure.batch}: ${failure.error}`);
 			}
 
-			emitText(
-				options,
+			context.output.line(
 				"    Re-run the failed batch with `pnpm sandcastle queue run --name <batch>`.",
 			);
 		}
 
 		if (summary.failures.length > 0) {
 			const names = summary.failures.map((failure) => failure.batch).join(", ");
-			emitText(options, `  ✗ ${summary.failures.length} hand-off failure(s): ${names}`);
+			context.output.line(`  ✗ ${summary.failures.length} hand-off failure(s): ${names}`);
 			for (const failure of summary.failures) {
-				emitText(options, `    ${failure.batch}: ${failure.error}`);
+				context.output.line(`    ${failure.batch}: ${failure.error}`);
 			}
 
-			emitText(options, "    Retry with `pnpm sandcastle queue land --name <batch>`.");
+			context.output.line("    Retry with `pnpm sandcastle queue land --name <batch>`.");
 		}
 	}
 
-	io.exit(summary.failures.length > 0 ? 2 : 1);
+	context.exit(summary.failures.length > 0 ? 2 : 1);
 }
 
 /**
@@ -773,9 +628,7 @@ function reportQueueRun(options: CliOptions, summary: QueueRunSummary): void {
  */
 async function runQueueLoop(
 	options: CliOptions,
-	chain: undefined | QueueChain,
-	dispatch: QueueDispatch,
-	land: QueueLand,
+	context: QueueContext,
 	leaseLost: () => boolean = () => false,
 ): Promise<QueueRunSummary> {
 	const seen = new Set<string>();
@@ -793,7 +646,7 @@ async function runQueueLoop(
 		 * aborted by the phase pipeline rather than being left to finish. Checking only between batches
 		 * would make `Ctrl+C` look ignored for hours on a long batch.
 		 */
-		if (cancellation.requested()) {
+		if (context.cancelled()) {
 			return { cancelled: true, failures, nothingToRun: false };
 		}
 
@@ -803,19 +656,17 @@ async function runQueueLoop(
 		 * overlap the lease exists to prevent.
 		 */
 		if (leaseLost()) {
-			emitText(
-				options,
+			context.output.line(
 				"  ⏹ Another checkout took the dispatch lease; not starting another batch.",
 			);
 			return { failures, nothingToRun: false };
 		}
 
-		const manifest = readQueueManifest();
-		const live = fetchLiveQueueState({
-			humanLabel: config.labels.readyForHuman,
-			numbers: referencedIssues(manifest),
-			readyLabel: config.labels.readyForAgent,
-		});
+		/*
+		 * One derivation folds gate reasons and chain containment into the view alongside structural
+		 * drift, so --require-clean and the warn-once path see exactly what `queue check` reports.
+		 */
+		const { live, manifest, view } = loadQueueState(context);
 
 		/*
 		 * Once per invocation, and before anything is selected: a member GitHub has closed has landed,
@@ -828,35 +679,18 @@ async function runQueueLoop(
 			prunedOnce = true;
 			const closed = closedMembers(manifest, live);
 			if (closed.length > 0) {
-				pruneClosed(options, closed);
+				pruneClosed(options, closed, context);
 				continue;
 			}
-		}
-
-		const view = computeQueueView(manifest, live, {
-			gates: unmetIntegrationGates({ names: sequenceGateNames(manifest) }),
-		});
-
-		/*
-		 * Chain containment is git state, which `computeQueueView` (pure over the manifest and GitHub)
-		 * cannot see. A member branch that does not contain its predecessor's tip means the run order
-		 * moved underneath members that already ran — the breaks are appended to the same drift list,
-		 * so `--require-clean` refuses on them and the warn-once path reports them like any other
-		 * drift.
-		 */
-		const chainLines = (chain ?? inspectChainSequences)(manifest);
-		if (chainLines.length > 0) {
-			view.drift.push(...chainLines);
 		}
 
 		if (view.drift.length > 0) {
 			if (options.queueRequireClean === true) {
 				for (const line of view.drift) {
-					emitText(options, `  ✗ ${line}`);
+					context.output.line(`  ✗ ${line}`);
 				}
 
-				emitText(
-					options,
+				context.output.line(
 					`  ✗ Queue drift: ${view.drift.length} problem(s); resolve them or drop --require-clean.`,
 				);
 				return { failures, nothingToRun: true };
@@ -864,8 +698,7 @@ async function runQueueLoop(
 
 			if (!warnedDrift) {
 				warnedDrift = true;
-				emitText(
-					options,
+				context.output.line(
 					`  ⚠ ${view.drift.length} drift item(s) — \`pnpm sandcastle queue check\` for details.`,
 				);
 			}
@@ -887,16 +720,15 @@ async function runQueueLoop(
 		if (decision.kind === "done" && pending.length > 0 && lastBatch !== undefined) {
 			if (options.continueAnyway !== true) {
 				if (options.jsonOut) {
-					emitJson({
+					context.output.json({
 						batch: lastBatch,
 						decision: "stalled",
 						pending,
 						reason: decision.reason,
 					});
 				} else {
-					emitText(options, `  ⏹ ${decision.reason}`);
-					emitText(
-						options,
+					context.output.line(`  ⏹ ${decision.reason}`);
+					context.output.line(
 						`    "${lastBatch}" is unfinished; inspect it with \`pnpm sandcastle queue list\`, or pass --continue-anyway to fire another batch.`,
 					);
 				}
@@ -904,8 +736,7 @@ async function runQueueLoop(
 				return { failures, nothingToRun: false };
 			}
 
-			emitText(
-				options,
+			context.output.line(
 				`  ⚠ --continue-anyway: "${lastBatch}" still has ${pending.length} member(s) it cannot run.`,
 			);
 			decision = selectNextBatch({
@@ -918,9 +749,9 @@ async function runQueueLoop(
 
 		if (decision.kind === "done") {
 			if (options.jsonOut) {
-				emitJson({ decision: "done", reason: decision.reason });
+				context.output.json({ decision: "done", reason: decision.reason });
 			} else {
-				emitText(options, `  ⏹ Nothing to run: ${decision.reason}`);
+				context.output.line(`  ⏹ Nothing to run: ${decision.reason}`);
 			}
 
 			return { failures, nothingToRun: true };
@@ -931,24 +762,27 @@ async function runQueueLoop(
 		 * fit the budget would break the chain. Refuse the batch instead of overrunning.
 		 */
 		if (dispatched + decision.issues.length > maxIssues) {
-			emitText(
-				options,
+			context.output.line(
 				`  ⏹ --max-issues ${maxIssues}: sequence "${decision.name}" (${decision.issues.length} issue(s)) exceeds the remaining budget (${maxIssues - dispatched}); stopping.`,
 			);
 			return { failures, nothingToRun: false };
 		}
 
 		if (options.jsonOut) {
-			emitJson({ batch: decision.name, issues: decision.issues, kind: "sequence", resume });
+			context.output.json({
+				batch: decision.name,
+				issues: decision.issues,
+				kind: "sequence",
+				resume,
+			});
 		} else {
 			const members = decision.issues.map((issue) => `#${issue}`).join(" → ");
-			emitText(options, `\n▶ Firing sequence "${decision.name}": ${members}`);
+			context.output.line(`\n▶ Firing sequence "${decision.name}": ${members}`);
 			if (resume) {
-				const landed = decision.issues.filter((issue) => isLanded(issue));
+				const landed = decision.issues.filter((issue) => isLanded(issue, context));
 				if (landed.length > 0) {
 					const skipped = landed.map((issue) => `#${issue}`).join(", ");
-					emitText(
-						options,
+					context.output.line(
 						`  ⏭ Resuming: ${skipped} already landed and will be skipped.`,
 					);
 				}
@@ -956,7 +790,7 @@ async function runQueueLoop(
 		}
 
 		if (options.dryRun) {
-			emitText(options, "  (dry run — nothing dispatched)");
+			context.output.line("  (dry run — nothing dispatched)");
 			return { failures, nothingToRun: false };
 		}
 
@@ -967,10 +801,10 @@ async function runQueueLoop(
 		 */
 		let processed: ReadonlyArray<string>;
 		try {
-			processed = await dispatch(
+			processed = await context.dispatch(
+				options,
 				decision.name,
 				decision.issues,
-				options,
 				resume,
 				maxIssues - dispatched,
 			);
@@ -988,7 +822,7 @@ async function runQueueLoop(
 			 * The flag alone is not the test: a dispatch can abort without throwing, and a member can
 			 * throw something else after the signal landed.
 			 */
-			if (err instanceof CancelError || cancellation.requested()) {
+			if (context.isCancellationError(err) || context.cancelled()) {
 				return { cancelled: true, failures, nothingToRun: false };
 			}
 
@@ -1004,10 +838,12 @@ async function runQueueLoop(
 		dispatched += processed.length;
 		const landRequested = options.land === true;
 		const outcome: LandOutcome = landRequested
-			? await land(options, decision.name)
+			? await context.landBatch(options, decision.name)
 			: { ok: true };
 		if (landRequested && options.jsonOut) {
-			emitJson({ handOff: { batch: decision.name, error: outcome.error, ok: outcome.ok } });
+			context.output.json({
+				handOff: { batch: decision.name, error: outcome.error, ok: outcome.ok },
+			});
 		}
 
 		if (!outcome.ok) {
@@ -1018,18 +854,17 @@ async function runQueueLoop(
 		 * Read the manifest again: the hint has to describe the batch as it stands now, so a pruned or
 		 * landed batch does not advertise a `queue land` that can no longer resolve its target.
 		 */
-		const sequence = readQueueManifest().sequences.find(
-			(entry) => entry.name === decision.name,
-		);
+		const sequence = context
+			.readManifest()
+			.sequences.find((entry) => entry.name === decision.name);
 		if (sequence !== undefined) {
-			emitText(
-				options,
+			context.output.line(
 				`  Land hint: pnpm sandcastle queue land --name ${sequence.name} (tail #${sequenceTail(sequence.issues)})`,
 			);
 		}
 
 		if (dispatched >= maxIssues) {
-			emitText(options, `  ⏹ Reached --max-issues ${maxIssues}; stopping.`);
+			context.output.line(`  ⏹ Reached --max-issues ${maxIssues}; stopping.`);
 			return { failures, nothingToRun: false };
 		}
 	}

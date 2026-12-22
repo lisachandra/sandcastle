@@ -8,12 +8,22 @@ import { parseArgs } from "../cli.js";
 import type { AgentProfile } from "../config.js";
 import { config, io } from "../runtime.js";
 import { ExitError, registerTestHooks, tmpRoot } from "../test-helpers.js";
+import { createQueueContext } from "./context.js";
+import { laneArgs, type LaneOutcome, type LaneSpawnParams } from "./lane.js";
 import { queueLockPath, runLockName } from "./lock.js";
 import { emptyQueueManifest, type QueueManifest, writeQueueManifest } from "./manifest.js";
-import { laneArgs, type LaneOutcome, type LaneSpawnParams, runParallelPool } from "./pool.js";
+import { runParallelPool as runPool } from "./pool.js";
 import { profileByName, profileForLane, resolveLaneAgents } from "./profile.js";
 
 registerTestHooks();
+
+/** Runs the context-driven pool with a stub lane starter replacing the production child spawner. */
+function runParallelPool(
+	parsed: ReturnType<typeof parseArgs>,
+	spawnLane: (params: LaneSpawnParams) => Promise<LaneOutcome>,
+) {
+	return runPool(parsed, { ...createQueueContext(parsed), spawnLane });
+}
 
 const primary = join(tmpRoot, "pool-primary");
 const relativeManifest = "sandcastle.queue.pool.json";
@@ -599,7 +609,7 @@ describe("parallel pool", () => {
 
 		const { output } = await capture(async () =>
 			runParallelPool(parsed, async () => {
-				await new Promise((resolve) => setTimeout(resolve, 15));
+				await new Promise((resolve) => setTimeout(resolve, 100));
 				return { ok: true };
 			}),
 		);
@@ -613,10 +623,9 @@ describe("parallel pool", () => {
 		assert.deepEqual(pool.batches, ["U1", "U2"]);
 		/*
 		 * Both lanes are busy for essentially the whole run, so utilization should be near 100%. The
-		 * bar is deliberately loose: the number is wall-clock, and on a loaded machine (the full suite
-		 * runs many files at once) the gap between reserving the lanes and both settling is genuinely
-		 * some milliseconds of not-both-busy. Pinning it at 80 made the test fail on scheduling
-		 * jitter rather than on a regression.
+		 * 100 ms stubs make startup/fill jitter (and the full suite's concurrent load) a small share of
+		 * the window; the bar stays loose for wall-clock variance rather than pinning a tight threshold
+		 * that fails on scheduling jitter instead of a regression.
 		 */
 		assert.equal(typeof pool.utilization, "number");
 		assert.ok(

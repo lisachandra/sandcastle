@@ -16,13 +16,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "vitest";
 
 import { parseArgs } from "../cli.js";
-import { writeState } from "../state.js";
-import {
-	cleanupIssueArtifacts,
-	makeState,
-	registerTestHooks,
-	uniqueIssue,
-} from "../test-helpers.js";
+import { registerTestHooks, uniqueIssue } from "../test-helpers.js";
 import { emptyQueueManifest, type QueueManifest } from "./manifest.js";
 import { runQueueAdd, runQueueRule, runQueueSequence } from "./ops.js";
 import { fakeQueueContext, humanText, type QueueContextStub } from "./test-helpers.js";
@@ -40,6 +34,30 @@ function members(stub: QueueContextStub): ReadonlyArray<string> {
 }
 
 describe("queue ops", () => {
+	test("queue sequence and queue add refuse an invalid integration name before opening a transaction", () => {
+		const stub = fakeQueueContext(emptyQueueManifest());
+
+		assert.throws(() => {
+			runQueueSequence(
+				parseArgs(["queue", "sequence", "--name", "bad/name", "--issues", "1"]),
+				stub.context,
+			);
+		}, /Invalid integration name "bad\/name"; use letters, numbers, \., _, or -/u);
+		assert.throws(() => {
+			runQueueAdd(
+				parseArgs(["queue", "add", "--issue", "1", "--sequence", "bad/name"]),
+				stub.context,
+			);
+		}, /Invalid integration name "bad\/name"; use letters, numbers, \., _, or -/u);
+		assert.throws(() => {
+			runQueueSequence(
+				parseArgs(["queue", "sequence", "--name", "bad/name", "--delete"]),
+				stub.context,
+			);
+		}, /Invalid integration name "bad\/name"/u);
+		assert.deepEqual(stub.fake.transactions, [], "the refusal is before the transaction");
+	});
+
 	test("queue add places an issue and reports the placement", () => {
 		const issue = uniqueIssue();
 		const stub = fakeQueueContext(withSequence(["100"]));
@@ -85,55 +103,12 @@ describe("queue ops", () => {
 		const anchor = uniqueIssue();
 		const completed = uniqueIssue();
 		const newcomer = uniqueIssue();
-		const stub = fakeQueueContext(withSequence([anchor, completed]));
 		// Complete: the dispatcher reuse-chains this member's pre-insertion branch, bypassing the newcomer.
-		writeState(
-			makeState(completed, {
-				commits: ["abc"],
-				design: "done",
-				implement: "done",
-				review: "done",
-			}),
-		);
+		const stub = fakeQueueContext(withSequence([anchor, completed]), {
+			isComplete: (issue) => issue === completed,
+		});
 
-		try {
-			assert.throws(() => {
-				runQueueAdd(
-					parseArgs([
-						"queue",
-						"add",
-						"--issue",
-						newcomer,
-						"--sequence",
-						"progression-work",
-						"--after",
-						anchor,
-					]),
-					stub.context,
-				);
-			}, /already completed/u);
-
-			// The refusal aborts the transaction: nothing was persisted.
-			assert.deepEqual(stub.fake.persisted, []);
-			assert.deepEqual(members(stub), [anchor, completed]);
-		} finally {
-			cleanupIssueArtifacts(completed);
-		}
-	});
-
-	test("queue add allows inserting ahead of a dispatched-but-incomplete member", () => {
-		/*
-		 * Live dispatch re-reads the batch order before each member, so the insertion dispatches in
-		 * the same run — what a review registering a follow-up after its own in-flight issue needs.
-		 */
-		const anchor = uniqueIssue();
-		const inFlight = uniqueIssue();
-		const newcomer = uniqueIssue();
-		const stub = fakeQueueContext(withSequence([anchor, inFlight]));
-		// A state file exists (dispatched), but the phases are unfinished — not reuse-eligible.
-		writeState(makeState(inFlight));
-
-		try {
+		assert.throws(() => {
 			runQueueAdd(
 				parseArgs([
 					"queue",
@@ -147,33 +122,58 @@ describe("queue ops", () => {
 				]),
 				stub.context,
 			);
+		}, /already completed/u);
 
-			assert.deepEqual(members(stub), [anchor, newcomer, inFlight]);
-		} finally {
-			cleanupIssueArtifacts(inFlight);
-		}
+		// The refusal aborts the transaction: nothing was persisted.
+		assert.deepEqual(stub.fake.persisted, []);
+		assert.deepEqual(members(stub), [anchor, completed]);
+	});
+
+	test("queue add allows inserting ahead of a dispatched-but-incomplete member", () => {
+		/*
+		 * Live dispatch re-reads the batch order before each member, so the insertion dispatches in
+		 * the same run — what a review registering a follow-up after its own in-flight issue needs.
+		 */
+		const anchor = uniqueIssue();
+		const inFlight = uniqueIssue();
+		const newcomer = uniqueIssue();
+		// A state file exists (dispatched), but the phases are unfinished — not reuse-eligible.
+		const stub = fakeQueueContext(withSequence([anchor, inFlight]), {
+			dispatched: [inFlight],
+		});
+
+		runQueueAdd(
+			parseArgs([
+				"queue",
+				"add",
+				"--issue",
+				newcomer,
+				"--sequence",
+				"progression-work",
+				"--after",
+				anchor,
+			]),
+			stub.context,
+		);
+
+		assert.deepEqual(members(stub), [anchor, newcomer, inFlight]);
 	});
 
 	test("queue add appends to the tail even when earlier members were dispatched", () => {
 		const first = uniqueIssue();
 		const second = uniqueIssue();
 		const newcomer = uniqueIssue();
-		const stub = fakeQueueContext(withSequence([first, second]));
-		writeState(makeState(first));
-		writeState(makeState(second));
+		const stub = fakeQueueContext(withSequence([first, second]), {
+			dispatched: [first, second],
+		});
 
-		try {
-			runQueueAdd(
-				parseArgs(["queue", "add", "--issue", newcomer, "--sequence", "progression-work"]),
-				stub.context,
-			);
+		runQueueAdd(
+			parseArgs(["queue", "add", "--issue", newcomer, "--sequence", "progression-work"]),
+			stub.context,
+		);
 
-			// A tail append chains the last member's branch; no dispatched member sits behind it.
-			assert.deepEqual(members(stub), [first, second, newcomer]);
-		} finally {
-			cleanupIssueArtifacts(first);
-			cleanupIssueArtifacts(second);
-		}
+		// A tail append chains the last member's branch; no dispatched member sits behind it.
+		assert.deepEqual(members(stub), [first, second, newcomer]);
 	});
 
 	test("queue add with no placement is a no-op the transaction does not write", () => {
@@ -227,41 +227,11 @@ describe("queue ops", () => {
 	test("queue sequence refuses a redefinition that moves a dispatched member", () => {
 		const first = uniqueIssue();
 		const second = uniqueIssue();
-		const stub = fakeQueueContext(withSequence([first, second]));
-		writeState(makeState(first));
+		const stub = fakeQueueContext(withSequence([first, second]), {
+			dispatched: [first],
+		});
 
-		try {
-			assert.throws(() => {
-				runQueueSequence(
-					parseArgs([
-						"queue",
-						"sequence",
-						"--name",
-						"progression-work",
-						"--issues",
-						`${second},${first}`,
-					]),
-					stub.context,
-				);
-			}, /moves it behind/u);
-
-			// The refusal aborts the transaction: the run order is unchanged.
-			assert.deepEqual(members(stub), [first, second]);
-			assert.deepEqual(stub.fake.persisted, []);
-		} finally {
-			cleanupIssueArtifacts(first);
-		}
-	});
-
-	test("queue sequence appends new work after the dispatched prefix", () => {
-		const first = uniqueIssue();
-		const second = uniqueIssue();
-		const newcomer = uniqueIssue();
-		const stub = fakeQueueContext(withSequence([first, second]));
-		writeState(makeState(first));
-		writeState(makeState(second));
-
-		try {
+		assert.throws(() => {
 			runQueueSequence(
 				parseArgs([
 					"queue",
@@ -269,16 +239,38 @@ describe("queue ops", () => {
 					"--name",
 					"progression-work",
 					"--issues",
-					`${first},${second},${newcomer}`,
+					`${second},${first}`,
 				]),
 				stub.context,
 			);
+		}, /moves it behind/u);
 
-			assert.deepEqual(members(stub), [first, second, newcomer]);
-			assert.match(humanText(stub.fake), /Defined sequence/u);
-		} finally {
-			cleanupIssueArtifacts(first);
-			cleanupIssueArtifacts(second);
-		}
+		// The refusal aborts the transaction: the run order is unchanged.
+		assert.deepEqual(members(stub), [first, second]);
+		assert.deepEqual(stub.fake.persisted, []);
+	});
+
+	test("queue sequence appends new work after the dispatched prefix", () => {
+		const first = uniqueIssue();
+		const second = uniqueIssue();
+		const newcomer = uniqueIssue();
+		const stub = fakeQueueContext(withSequence([first, second]), {
+			dispatched: [first, second],
+		});
+
+		runQueueSequence(
+			parseArgs([
+				"queue",
+				"sequence",
+				"--name",
+				"progression-work",
+				"--issues",
+				`${first},${second},${newcomer}`,
+			]),
+			stub.context,
+		);
+
+		assert.deepEqual(members(stub), [first, second, newcomer]);
+		assert.match(humanText(stub.fake), /Defined sequence/u);
 	});
 });
