@@ -97,15 +97,15 @@ Two modes, one per question.
 1. **Read the current shape.** `pnpm sandcastle queue list` — READY/GATED plus drift.
 2. **Place the work.** `queue bootstrap` proposes placements for the unplaced backlog
    (`--apply` writes them, `--dry-run` reports). By hand: `queue add --issue <n> --sequence
-<batch>` to join a batch. A blocked issue still joins normally: its `blocked-by` edge lives on
+   <batch>` to join a batch. A blocked issue still joins normally: its `blocked-by` edge lives on
    GitHub, and an edge whose blocker is an earlier member of the same batch is satisfied by
    position. Human-only work never joins a batch at all — file it `ready-for-human` and leave it
    unplaced.
 3. **Shape the batch.** `pnpm sandcastle queue sequence --name <integration-work> --issues
-<a,b,c>` sets membership in run order, with `--after <batch>` for a run-order gate, `--title`,
+   <a,b,c>` sets membership in run order, with `--after <batch>` for a run-order gate, `--title`,
    `--roles <n=role,...>`, and `--notes`.
 4. **Serialize same-file work.** `pnpm sandcastle queue rule --name R<n> --issues <a,b> --reason
-"..."` for anything that must never be in flight together. Retire a stale rule with
+   "..."` for anything that must never be in flight together. Retire a stale rule with
    `queue rule --delete --name <R#>` (or match `--issues` exactly); `queue check` flags a rule
    whose members all sit in one batch, and retiring it is how the pre-flight returns to no-drift.
 5. **Check.** `pnpm sandcastle queue check` must report **no drift** before a batch fires — it

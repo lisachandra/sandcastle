@@ -138,24 +138,22 @@ export function QueueGraphView({
 		const order = new Map(graph.nodes.map((node, index) => [node.id, index + 1]));
 		return graph.nodes
 			.filter((node) => visible.has(node.id))
-			.map(
-				(node): FlowBatchNode => ({
-					type: "batch",
-					data: {
-						label: (
-							<NodeCard
-								node={node}
-								position={layout === "lanes" ? order.get(node.id) : undefined}
-								selected={node.id === selected}
-							/>
-						),
-					},
-					id: node.id,
-					position: positions.get(node.id) ?? { x: 0, y: 0 },
-					/* Handles need a sized box; the card still draws its own frame. */
-					style: { height: nodeHeight, padding: 0, width: nodeWidth },
-				}),
-			);
+			.map((node): FlowBatchNode => ({
+				type: "batch",
+				data: {
+					label: (
+						<NodeCard
+							node={node}
+							position={layout === "lanes" ? order.get(node.id) : undefined}
+							selected={node.id === selected}
+						/>
+					),
+				},
+				id: node.id,
+				position: positions.get(node.id) ?? { x: 0, y: 0 },
+				/* Handles need a sized box; the card still draws its own frame. */
+				style: { height: nodeHeight, padding: 0, width: nodeWidth },
+			}));
 	}, [direction, graph, layout, selected, visible]);
 
 	const edges = useMemo<Array<Edge>>(() => {

@@ -316,15 +316,13 @@ export async function runParallelPool(
 			});
 		}
 
-		const settled = context.spawnLane(params).then(
-			(outcome): LaneRun => ({
-				batch,
-				elapsedMs: Date.now() - startedAtLane,
-				lane,
-				profile: profile.name,
-				...(outcome.error === undefined ? {} : { error: outcome.error }),
-			}),
-		);
+		const settled = context.spawnLane(params).then((outcome): LaneRun => ({
+			batch,
+			elapsedMs: Date.now() - startedAtLane,
+			lane,
+			profile: profile.name,
+			...(outcome.error === undefined ? {} : { error: outcome.error }),
+		}));
 		running.set(lane, { batch, kill, lane, profile, settled, startedAt: startedAtLane });
 
 		/* The pool became full as a result of this start: open a new saturated stretch. */

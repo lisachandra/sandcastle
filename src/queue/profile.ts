@@ -60,8 +60,8 @@ export function profileForLane(
  * - @throws {Error} When a name was given but the catalog does not define it.
  * - @remarks Falling back to lane 0 on an unknown name is how a renamed profile silently ran a
  *   different model than the one printed and logged: the parent captured the catalog when the pool
- *   started and spawned children by name, so a rename mid-pool resolved every later child to lane
- *   0. The caller asked for a specific profile, so an unresolvable name is an error rather than a
+ *   started and spawned children by name, so a rename mid-pool resolved every later child to lane 0.
+ *   The caller asked for a specific profile, so an unresolvable name is an error rather than a
  *   default.
  */
 export function profileByName(

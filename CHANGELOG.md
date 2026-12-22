@@ -83,7 +83,7 @@
   parked entries it must drop, with their recorded reasons.
 
   Removed from the CLI: `queue add --gated`, `--human`, `--reason`, and `--joins`; `queue list
---include-human`; `queue run --strict-gates` and `--promote-gates`; and the whole `queue promote`
+  --include-human`; `queue run --strict-gates` and `--promote-gates`; and the whole `queue promote`
   subcommand. `queue add` now requires `--sequence`. `queue check` exits 0 or 1 only — exit 2 existed
   solely to distinguish a promotable gate, and nothing is promotable now.
 
@@ -108,7 +108,7 @@
   the branch stayed local.
 
   - `queue clean --push-and-delete` pushes each selected issue branch to `origin` (`git push -u
-origin <branch>`) and only then removes its worktree, so a failed push leaves the worktree in
+    origin <branch>`) and only then removes its worktree, so a failed push leaves the worktree in
     place. The local branch survives unless `--drop-branch` is also given.
   - Issue worktrees only, deliberately. An integration branch is pushed by `queue land --create-pr`,
     and a landing is already the hand-off, so the flag is refused alongside `--integration-worktrees`
@@ -121,7 +121,7 @@ origin <branch>`) and only then removes its worktree, so a failed push leaves th
   `queue run` against the same repository could both reserve the same batch, and `SKILL.md` said so
   outright ("Cross-machine runs are not guarded"). `queue run` now holds a lease ref on `origin` —
   `refs/sandcastle/dispatch-lease`, a root commit whose message is the holder's `{ at, host, pid,
-branch }` — for as long as it dispatches, including the serial landing.
+  branch }` — for as long as it dispatches, including the serial landing.
 
   - Acquisition is a compare-and-swap: `git push --force-with-lease` against the sha the checkout last
     read, so exactly one machine wins and the loser is refused by name, host, age, and expiry instead
@@ -381,7 +381,7 @@ branch }` — for as long as it dispatches, including the serial landing.
   each member's branch is the next member's base.
 
   - `agents.catalog` in `sandcastle.config.ts` lists selectable `{ name, backend, model, effort?,
-steps? }` profiles. Lane `k` runs `catalog[k % length]`, so assignment is deterministic and
+    steps? }` profiles. Lane `k` runs `catalog[k % length]`, so assignment is deterministic and
     reproducible; a serial `queue run` uses `catalog[0]`, so both paths start from the same model.
     A catalog is validated at load time: duplicate names and a `backend` outside `agents.enabled` are
     refused with the profile named.
@@ -838,7 +838,7 @@ steps? }` profiles. Lane `k` runs `catalog[k % length]`, so assignment is determ
 
   `git worktree remove` walks directory junctions instead of unlinking them, so removing a worktree
   emptied the **target** of every linked dir and then failed with `failed to delete '…': Directory not
-empty`. In the wild that destroyed the primary checkout's `.sandcastle/plans` when an integration
+  empty`. In the wild that destroyed the primary checkout's `.sandcastle/plans` when an integration
   worktree was reset: the plans were gitignored, so there was no git copy to restore from.
 
   - New `removeWorktree` is the only removal path: `resetIntegration`, `cleanupIntegration`, and both
@@ -949,7 +949,7 @@ empty`. In the wild that destroyed the primary checkout's `.sandcastle/plans` wh
   and its reason together instead of writing through a mutable `reasons` argument. Deprecating rather
   than dropping them keeps this a patch: the refactor's goal was one implementation of each rule, not a
   narrower public surface, and removing an export that reached consumers through `export * from
-"./evaluate.js"` would be a breaking change that the refactor does not otherwise need.
+  "./evaluate.js"` would be a breaking change that the refactor does not otherwise need.
 
 - [`c5d28ea`](https://github.com/lisachandra/sandcastle/commit/c5d28ea3d16c7770bda8b17290d64e9662bf4d2f) Thanks [@lisachandra](https://github.com/lisachandra)! - Resolve the runner's state paths against the primary checkout
 
@@ -957,7 +957,7 @@ empty`. In the wild that destroyed the primary checkout's `.sandcastle/plans` wh
   derived from `process.cwd()`, while only the queue manifest redirected to the primary checkout. An
   agent whose cwd was a worktree therefore minted state inside that worktree. In the incident that
   surfaced this, a designer ran `mkdir -p .sandcastle/markers && touch
-.sandcastle/markers/341.design.completed` with cwd set to the worktree, and the runner then failed
+  .sandcastle/markers/341.design.completed` with cwd set to the worktree, and the runner then failed
   with `completion marker not found at <primary checkout>/.sandcastle/markers/341.design.completed`: the
   worktree had the marker, the runner looked in the checkout that owned the run.
 
@@ -1332,7 +1332,7 @@ empty`. In the wild that destroyed the primary checkout's `.sandcastle/plans` wh
   that thought in an unbroken reasoning stream (glm-5.3-flash at max effort
   thinks > 10 minutes) therefore emitted no stdout for the whole stretch, and
   upstream killed the phase with `AgentIdleTimeoutError: Agent idle for 600
-seconds` mid-thought. This is the design-phase failure seen on
+  seconds` mid-thought. This is the design-phase failure seen on
   rocket-powered-blox-cars [#174](https://github.com/lisachandra/sandcastle/issues/174): 32 minutes of healthy thinking, zero
   `keep-alive` lines, one 600s idle kill.
 
@@ -1555,7 +1555,7 @@ seconds` mid-thought. This is the design-phase failure seen on
   and both together intersect. The command goes through the normal locked manifest write, prints
   each rule it retired, and exits non-zero naming the rule when nothing matches — it never
   silently no-ops. `--delete` is now accepted for `queue rule` (it stays reserved to `queue
-sequence` otherwise), and the required-args gate only demands `--issues`/`--reason` when not
+  sequence` otherwise), and the required-args gate only demands `--issues`/`--reason` when not
   deleting.
 
   The sorted issue set remains the add key, so narrowing a rule is retire-then-redeclare rather
@@ -1631,7 +1631,7 @@ sequence` otherwise), and the required-args gate only demands `--issues`/`--reas
   in the `<scope>-work` shape an integration name needs.
 
   This is a breaking change for any existing `sandcastle.queue.json`: run `sandcastle queue migrate
---apply` (adding `--assign` for batches v1 left unnamed) before the next `queue list`.
+  --apply` (adding `--assign` for batches v1 left unnamed) before the next `queue list`.
 
 ### Minor Changes
 
