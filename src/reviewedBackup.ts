@@ -1,4 +1,4 @@
-import { branchTip, git, issueBranch } from "./git.js";
+import { branchTip, git, gitTry, issueBranch } from "./git.js";
 import { repoRoot } from "./runtime.js";
 
 const fullCommitPattern = /^[0-9a-f]{40}$/u;
@@ -33,6 +33,14 @@ export function publishReviewedBackup(
 	}
 	if (branchTip(groupBranch)?.commit !== reviewedCommit) {
 		throw new Error("Reviewed backup commit is not the current group head");
+	}
+
+	/*
+	 * Git LFS uploads its objects from the pre-push hook that `--no-verify` skips, and GitHub refuses
+	 * a push whose pointers it cannot resolve. Without LFS installed there is nothing to upload.
+	 */
+	if (gitTry(["lfs", "version"], repoRoot) !== undefined) {
+		git(["lfs", "push", "origin", reviewedCommit], repoRoot);
 	}
 
 	const branches = [groupBranch, ...issues.map(issueBranch)];

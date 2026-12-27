@@ -344,6 +344,25 @@ function stage() {
 		implemented,
 		options,
 		group,
+		/** Makes `git lfs` available; without it the stub refuses the command, as git does. */
+		installLfs: ({ fails = false } = {}) => {
+			const uploads: Array<Array<string>> = [];
+			const { execFileSync } = io;
+			io.execFileSync = ((command: string, args: Array<string>, execOptions?: object) => {
+				if (args[0] !== "lfs") {
+					return execFileSync(command, args, execOptions);
+				}
+				if (args[1] === "push") {
+					calls.push("lfs push");
+					uploads.push([...args]);
+					if (fails) {
+						throw new Error("lfs upload failed");
+					}
+				}
+				return "";
+			}) as typeof io.execFileSync;
+			return uploads;
+		},
 		pushFailure: () => {
 			pushFails = true;
 		},
@@ -850,6 +869,32 @@ describe("grouped batch lifecycle", () => {
 			false,
 		);
 		assert.equal(s.group().status, "cleaned");
+	});
+
+	test("uploads the reviewed commit's LFS objects before the push that skips hooks", async () => {
+		const s = stage();
+		s.options = { ...s.options, pushAndDelete: true };
+		const lfs = s.installLfs();
+
+		await runGroupedBatch("group-test", doubles.order, s.options);
+
+		assert.deepEqual(lfs, [["lfs", "push", "origin", head]]);
+		assert.deepEqual(s.calls, ["publish refs", "lfs push", "push", "remove"]);
+		assert.equal(s.group().status, "cleaned");
+	});
+
+	test("a failed LFS upload pushes no ref and retains the worktree", async () => {
+		const s = stage();
+		s.options = { ...s.options, pushAndDelete: true };
+		s.installLfs({ fails: true });
+
+		await assert.rejects(
+			runGroupedBatch("group-test", doubles.order, s.options),
+			/lfs upload failed/,
+		);
+
+		assert.deepEqual(s.pushes, []);
+		assert.equal(doubles.remove.mock.calls.length, 0);
 	});
 
 	test("failed atomic push retains worktree and resumes publication before cleanup", async () => {
