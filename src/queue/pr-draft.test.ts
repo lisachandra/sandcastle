@@ -91,6 +91,8 @@ const body =
 
 test("PR draft requires skill sections and runner-owned closing directives", () => {
 	assert.equal(validatePrDraft(body), body);
+	const capitalised = body.replace("two-way", "Two-way");
+	assert.equal(validatePrDraft(capitalised), capitalised);
 	assert.throws(() => validatePrDraft(body.replace("## Evidence", "## Checks")), /Evidence/);
 	assert.throws(() => validatePrDraft(`${body}\nCloses #1`), /Runner owns/);
 	assert.throws(() => validatePrDraft(body.replace("**Door:** two-way", "")), /merge danger/);

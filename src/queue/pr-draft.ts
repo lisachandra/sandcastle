@@ -29,7 +29,7 @@ export function validatePrDraft(body: string): string {
 		}
 	}
 	if (
-		!/^\*\*Door:\*\*\s*(one-way|two-way)\b/m.test(body) ||
+		!/^\*\*Door:\*\*\s*(one-way|two-way)\b/im.test(body) ||
 		!/^\*\*Blast Radius:\*\*\s*\S+/m.test(body)
 	) {
 		throw new Error("PR draft lacks merge danger assessment");
