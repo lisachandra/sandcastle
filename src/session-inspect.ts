@@ -42,7 +42,7 @@ export function inspectSession(reference: string, offset = 0, limit = 100): unkn
 		const session = loadSession(scope);
 		const aliases = [
 			scope,
-			scope.replace(/\.(design|implement|review|resolve|session|pr)$/, ""),
+			scope.replace(/\.(design|implement|review|resolve|session|integration|pr)$/, ""),
 		];
 		return session &&
 			(aliases.includes(reference.replace(/^#/, "")) ||
@@ -59,7 +59,10 @@ export function inspectSession(reference: string, offset = 0, limit = 100): unkn
 		: [];
 	const sources = new Set<string>();
 	for (const match of matches) {
-		const stem = match.scope.replace(/\.(design|implement|review|resolve|session|pr)$/, "");
+		const stem = match.scope.replace(
+			/\.(design|implement|review|resolve|session|integration|pr)$/,
+			"",
+		);
 		for (const name of logs) {
 			if (
 				[

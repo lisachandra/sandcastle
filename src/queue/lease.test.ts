@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { hostname } from "node:os";
-import { describe, test } from "vitest";
+import { describe, test, vi } from "vitest";
 
 import {
 	acquireDispatchLease,
@@ -39,7 +39,7 @@ class FakeGit {
 		}
 
 		if (command === `ls-remote origin ${leaseRef}`) {
-			return this.remote === "" ? "" : `abc123\t${leaseRef}`;
+			return this.remote === "" ? "" : `${this.remote}\t${leaseRef}`;
 		}
 
 		if (command.startsWith("fetch --quiet origin +")) {
@@ -140,6 +140,62 @@ function capture<T>(run: () => T): { output: string; value: T } {
 }
 
 describe("dispatch lease", () => {
+	for (const delayed of [false, true]) {
+		test(`recovers a committed renewal after HTTP 504, delayed readback: ${String(delayed)}`, () => {
+			vi.useFakeTimers();
+			try {
+				const git = new FakeGit();
+				let pushes = 0;
+				let unreadable = delayed;
+				const run = (args: ReadonlyArray<string>) => {
+					const output = git.run(args);
+					if (args[0] === "push") {
+						pushes++;
+						if (pushes === 2) {
+							throw new Error("HTTP 504");
+						}
+					}
+					if (args[0] === "ls-remote" && pushes === 2 && unreadable) {
+						unreadable = false;
+						throw new Error("offline");
+					}
+					return output;
+				};
+				const lease = acquireDispatchLease({ run, renewMs: 100, ttlMs: 500 });
+				vi.advanceTimersByTime(300);
+				assert.equal(lease.lost(), false);
+				assert.equal(pushes, 4);
+				lease.release();
+				assert.equal(git.remote, "");
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+	}
+
+	test("stops at expiry if renewal and readback stay offline", () => {
+		vi.useFakeTimers();
+		try {
+			const git = new FakeGit();
+			const run = (args: ReadonlyArray<string>) => {
+				if (git.transportDown && args[0] === "ls-remote") {
+					throw new Error("offline");
+				}
+				return git.run(args);
+			};
+			const lease = acquireDispatchLease({ run, renewMs: 100, ttlMs: 300 });
+			git.transportDown = true;
+			vi.advanceTimersByTime(200);
+			assert.equal(lease.lost(), false);
+			vi.advanceTimersByTime(100);
+			assert.equal(lease.lost(), true);
+			lease.release();
+			assert.notEqual(git.remote, "");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	test("off mode makes no git calls at all", () => {
 		const git = new FakeGit();
 		const { value } = capture(() => acquireDispatchLease({ mode: "off", run: git.run }));

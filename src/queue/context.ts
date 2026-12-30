@@ -234,6 +234,9 @@ export interface QueueContext {
 	 * @param summary - Imperative subject for the commit.
 	 */
 	overwrite(options: CliOptions, manifest: QueueManifest, summary: string): void;
+
+	/** Resolve the grouped execution policy for this run. */
+	grouped(options: CliOptions): boolean;
 	/** The parallel limit effective for this invocation. */
 	parallelLimit(options: CliOptions): number;
 	/** Runs the parallel lane pool for this invocation. */
@@ -437,7 +440,7 @@ async function defaultQueueDispatch(
 	resume: boolean,
 	remaining?: number,
 ): Promise<ReadonlyArray<string>> {
-	if (options.grouped ?? config.execution.mode === "grouped") {
+	if (context.grouped(options)) {
 		const { runGroupedBatch } = await import("../execution/run.js");
 		return runGroupedBatch(name, issues, options, remaining);
 	}
@@ -614,6 +617,7 @@ export function createQueueContext(options: CliOptions): QueueContext {
 				release();
 			}
 		},
+		grouped: (current) => current.grouped ?? config.execution.mode === "grouped",
 		parallelLimit: (current) => current.queueParallel ?? config.queue.parallel,
 		pool: async (current, hooks, leaseLost) => {
 			const { runParallelPool } = await import("./pool.js");

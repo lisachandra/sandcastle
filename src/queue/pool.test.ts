@@ -1,3 +1,4 @@
+import { QueueView } from "./viewer.js";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
@@ -283,6 +284,33 @@ describe("lane argv", () => {
 });
 
 describe("parallel pool", () => {
+	test("grouped progress stays with the correct parallel slot", async () => {
+		stage(
+			[
+				{ issues: ["5"], name: "U1" },
+				{ issues: ["6"], name: "U2" },
+			],
+			[makeIssue(5), makeIssue(6)],
+		);
+		const parsed = options([flash, deep], ["queue", "run", "--parallel", "2"]);
+		const lines: Array<string> = [];
+		const view = new QueueView(
+			2,
+			(line) => {
+				lines.push(line);
+			},
+			false,
+		);
+		await view.run(async () => {
+			await runParallelPool({ ...parsed, grouped: true }, async (params) => {
+				params.report?.({ stage: params.batch === "U1" ? "Implement #5" : "Review #6" });
+				return { ok: true };
+			});
+		});
+		assert.ok(lines.some((line) => line.includes("L1  U1  Implement #5")));
+		assert.ok(lines.some((line) => line.includes("L2  U2  Review #6")));
+	});
+
 	test("runs independent batches concurrently, one profile per lane", async () => {
 		stage(
 			[

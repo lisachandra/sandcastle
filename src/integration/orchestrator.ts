@@ -25,6 +25,8 @@ import {
 	resolveCommit,
 } from "../git.js";
 import { InvalidReviewVerdictError, markerPath, readReviewVerdict } from "../markers.js";
+import { clearSession } from "../providers/session-store.js";
+import { progress } from "../queue/viewer.js";
 import { runPhase } from "../phase.js";
 import { queueRulesForPrompt } from "../prompts/queue.js";
 import { setupNoteFor } from "../prompts/setup-note.js";
@@ -46,6 +48,7 @@ import {
 	integrationBasePath,
 	integrationLogPath,
 	integrationManifestPath,
+	integrationSession,
 	readIntegrationManifest,
 	resolveExistingIntegrationSource,
 	resolveIssueIntegrationSource,
@@ -126,7 +129,6 @@ export async function runConflictResolver(
 		undefined,
 		2,
 	);
-	const scope = `${manifest.name}.resolve`;
 	return runPhase(`resolve ${manifest.name}`, () => ({
 		logPath: integrationLogPath(manifest.name),
 		marker: markerPath(`${manifest.name}.resolve`),
@@ -148,7 +150,7 @@ export async function runConflictResolver(
 				cwd: worktree,
 				sandbox: sandboxProvider,
 			}),
-		scope,
+		...integrationSession(manifest.name),
 		selection: resolveStep(step, { agentBackend, effort, model }),
 	}));
 }
@@ -184,7 +186,6 @@ export async function runIntegrationReview(
 	step?: ResolvedAgentStep,
 	setupNote = "",
 ): Promise<SandboxRunResult> {
-	const scope = `${manifest.name}.review`;
 	return runPhase(`review integration ${manifest.name}`, () => ({
 		completionContext: { verdict: true },
 		logPath: integrationLogPath(manifest.name),
@@ -210,7 +211,7 @@ export async function runIntegrationReview(
 				cwd: integrationBasePath(manifest),
 				sandbox: sandboxProvider,
 			}),
-		scope,
+		...integrationSession(manifest.name),
 		selection: resolveStep(step, { agentBackend, effort, model }),
 	}));
 }
@@ -291,6 +292,7 @@ export async function continueIntegration(
 	try {
 		const setupFailure = merged.prepareWorktree(worktree, ignoreSetup, skipSetup, setupOutput);
 		const setupNote = setupNoteFor(setupFailure);
+		progress()?.({ stage: "Merging sources" });
 		manifest.status = "merging";
 		manifest.lastError = undefined;
 		writeIntegrationManifest(manifest);
@@ -363,6 +365,7 @@ export async function continueIntegration(
 			delete manifest.reviewVerdict;
 			delete manifest.reviewHead;
 			writeIntegrationManifest(manifest);
+			progress()?.({ stage: "Reviewing integration" });
 			await merged.runIntegrationReview(
 				manifest,
 				model,
@@ -474,6 +477,8 @@ export async function runNewIntegration(
 		kind === "issues" ? resolveIssueIntegrationSource : resolveExistingIntegrationSource;
 	const sources = sourceNames.map((sourceName) => sourceResolver(sourceName, allowUnreviewed));
 	const manifest = createIntegrationManifest(name, kind, baseRef, sources, allowUnreviewed);
+	// Recomposition reuses the name, not the previous conversation.
+	clearSession(integrationSession(name).scope);
 	await continueIntegration(
 		manifest,
 		model,

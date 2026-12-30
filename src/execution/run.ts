@@ -50,13 +50,16 @@ import {
 	writeGroup,
 } from "./ledger.js";
 
+import { progress, viewer } from "../queue/viewer.js";
 const templateRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../prompts");
 
 function note(group: GroupLedger, message: string): void {
 	const file = groupLog(group);
 	mkdirSync(dirname(file), { recursive: true });
 	appendFileSync(file, `\n[${formatRunStarted()}] ${message}\n`);
-	console.log(message);
+	if (!viewer() && (!progress() || process.connected)) {
+		console.log(message);
+	}
 }
 function groupLog(group: GroupLedger): string {
 	return resolve(logsDir, `group-${group.id}.log`);
@@ -150,6 +153,7 @@ async function planGroup(
 	if (group.selection) {
 		return;
 	}
+	progress()?.({ stage: "Planning" });
 	note(
 		group,
 		`Planning execution group ${group.id}; target ${config.execution.groupSize.target}, maximum ${config.execution.groupSize.max}`,
@@ -330,38 +334,70 @@ async function executeGroup(
 				writeGroup(group);
 			}
 			const memberNames = members.map((number) => `#${number}`).join(", ");
+			const report = progress();
+			const update = (): void => {
+				const checkpoints =
+					phase === "design" ? undefined : readGroup(group.id)?.checkpoints;
+				const count =
+					phase === "design"
+						? 0
+						: members.filter((member) => checkpoints?.[member]?.[phase]).length;
+				report?.({
+					stage:
+						phase === "design"
+							? `Design · ${memberNames}`
+							: `${phase === "review" ? "Review" : "Implement"} · ${count}/${members.length} checked · ${memberNames}`,
+				});
+			};
+			if (report) {
+				update();
+			}
 			note(group, `Starting ${phase}: ${memberNames}`);
-			await runPhase(
-				`group ${group.id} ${phase}`,
-				() => ({
-					...(phase === "review" ? { completionContext: { verdict: true } } : {}),
-					logPath: groupLog(group),
-					digest: false,
-					marker: markerPath(`${group.id}.${phase}`),
-					name: `${phase} group ${group.id}`,
-					promptFile: resolve(templateRoot, `${phase}-group.md`),
-					promptArgs: {
-						GROUP: group.id,
-						BATCH: group.batch,
-						ISSUES: members.map((member) => `#${member}`).join(", "),
-						BOUNDARY: group.selection!.boundary,
-						PLAN_PATHS: planPaths.join("\n"),
-						REVIEW_SCOPE: reviewScope(group, worktree),
-						BASE_REF: group.base.commit,
-						CHECKPOINT: checkpointCommand,
-						LEDGER: groupLedgerPath(group.id),
-						SETUP_NOTE: group.setupError ?? "Setup succeeded",
-						SKILLS: skillsForPrompt(phase, labels),
-						QUEUE_RULES: queueRulesForPrompt({ batch: group.batch }),
-					},
-					run: sandbox.run,
-					scope: `${group.id}.session`,
-					sessionScope: `${group.id}.session`,
-					selection: group.selections?.[phase] ?? reloader.step(phase),
-					watchConfig: watchStep(reloader, phase),
-				}),
-				2,
-			);
+			const timer =
+				report && phase !== "design"
+					? setInterval(() => {
+							try {
+								update();
+							} catch {
+								/* A concurrent checkpoint write can be retried on the next tick. */
+							}
+						}, 5000).unref()
+					: undefined;
+			try {
+				await runPhase(
+					`group ${group.id} ${phase}`,
+					() => ({
+						...(phase === "review" ? { completionContext: { verdict: true } } : {}),
+						logPath: groupLog(group),
+						digest: false,
+						marker: markerPath(`${group.id}.${phase}`),
+						name: `${phase} group ${group.id}`,
+						promptFile: resolve(templateRoot, `${phase}-group.md`),
+						promptArgs: {
+							GROUP: group.id,
+							BATCH: group.batch,
+							ISSUES: members.map((member) => `#${member}`).join(", "),
+							BOUNDARY: group.selection!.boundary,
+							PLAN_PATHS: planPaths.join("\n"),
+							REVIEW_SCOPE: reviewScope(group, worktree),
+							BASE_REF: group.base.commit,
+							CHECKPOINT: checkpointCommand,
+							LEDGER: groupLedgerPath(group.id),
+							SETUP_NOTE: group.setupError ?? "Setup succeeded",
+							SKILLS: skillsForPrompt(phase, labels),
+							QUEUE_RULES: queueRulesForPrompt({ batch: group.batch }),
+						},
+						run: sandbox.run,
+						scope: `${group.id}.session`,
+						sessionScope: `${group.id}.session`,
+						selection: group.selections?.[phase] ?? reloader.step(phase),
+						watchConfig: watchStep(reloader, phase),
+					}),
+					2,
+				);
+			} finally {
+				clearInterval(timer);
+			}
 			const verdict =
 				phase === "review"
 					? readReviewVerdict(markerPath(`${group.id}.review`))
@@ -444,6 +480,7 @@ async function reconcileChanges(
 		if (before && diagnostic === "" && retainedChangesMatch(before, group.retainedChanges)) {
 			return replan;
 		}
+		progress()?.({ stage: "Reconciling changes" });
 		note(
 			group,
 			`Reconciling uncommitted changes (${context}): ${before?.paths.join(", ") ?? "clean; evidence correction required"}`,
@@ -597,6 +634,7 @@ function assertApproved(group: GroupLedger): void {
 	}
 }
 export async function publishGroup(group: GroupLedger, options: CliOptions): Promise<void> {
+	progress()?.({ stage: "Publishing branches" });
 	const worktree = worktreePathForBranch(group.branch);
 	const replan =
 		existsSync(worktree) &&

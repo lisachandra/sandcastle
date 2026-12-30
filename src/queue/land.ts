@@ -14,6 +14,7 @@
  * removed, and every `after` gate pointing at it is cleared in the same transaction.
  */
 
+import { progress } from "./viewer.js";
 import type { CliOptions } from "../cli.js";
 import { branchTip, isAncestor, issueBranch, resolveCommit } from "../git.js";
 import {
@@ -540,11 +541,16 @@ async function reportPullRequest(
 		return;
 	}
 
+	progress()?.({ stage: "Drafting PR" });
 	const url = existingPullRequest(context.runCommand, branch);
-	const urlSuffix = url === undefined ? "" : `: ${url}`;
+	let urlSuffix = url === undefined ? "" : `: ${url}`;
 	const body = await context.draftLand(options, target);
 	for (const command of landPrCommands(target, options.base, body)) {
-		context.runCommand(command.file, command.args);
+		progress()?.({ stage: "Publishing PR" });
+		const result = context.runCommand(command.file, command.args);
+		if (command.file === "gh" && result.startsWith("https://")) {
+			urlSuffix = `: ${result.trim()}`;
+		}
 	}
 
 	context.output.line(`  ✓ Opened the pull request for "${target.name}"${urlSuffix}`);

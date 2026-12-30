@@ -338,7 +338,7 @@ const topics = {
 			"--profile <name>   Run one batch with an agents.catalog profile",
 			"--once             Run one batch and stop (a --parallel lane's child mode)",
 			"--single-session   Chain each member's design, implement, and review in one conversation",
-			"--grouped          Plan and execute substantial issue groups in one worktree/session",
+			"--grouped          Run groups with live lane progress; setup output stays in logs",
 			"--no-grouped       Use legacy per-issue execution despite the repository default",
 			"--keep-entries     Keep landed entries instead of pruning them",
 			"--no-lease         Skip the cross-machine dispatch lease (no network calls)",

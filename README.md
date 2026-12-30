@@ -83,8 +83,10 @@ pnpm sandcastle queue land --name <batch> --create-pr
 ```
 
 `land` composes the batch on `sandcastle/integration/<name>`, resolving conflicts and running an
-integration review with agents, then opens a PR whose body closes every member. Merging that PR is the
-human step, and it is also what unblocks any batch waiting on this one.
+integration review, then opens a PR whose body closes every member. Conflict resolution, integration
+review, and PR drafting resume one conversation when using the same resumable backend (ZCode or
+Dirac). Each step still has its own completion marker. A new composition starts a new conversation.
+Merging that PR is the human step, and it also unblocks any batch waiting on this one.
 
 A **batch** is a named, ordered group, and its name _is_ its integration branch, so names are unique.
 Order inside a batch is a dependency: each member's branch is the next one's base. That is why
@@ -113,6 +115,8 @@ shared final verification rather than automatic full checks per issue.
 
 Grouped mode requires all steps to use the same resumable backend (`zcode` or `dirac`). It implies shared
 sessions and rejects `--no-single-session`, `--no-resume`, `--phase`, `--force`, and `--worktree`.
+Grouped runs show live lane and integration progress in a terminal and timestamped transitions when redirected. Setup commands and output stay in the log even on failure. Ignored failures show the log location. A timed-out lease renewal is checked against the exact commit on origin before dispatch continues.
+
 `--no-grouped` overrides a grouped configuration. An interrupted legacy member resumes through its
 existing issue path before untouched members are grouped. Re-run the same command after interruption;
 do not edit `.sandcastle/execution/` ledgers manually.

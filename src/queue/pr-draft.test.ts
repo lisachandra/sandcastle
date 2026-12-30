@@ -9,11 +9,16 @@ import { integrationManifestPath, writeIntegrationManifest } from "../integratio
 import { emptyRun, registerTestHooks, uniqueIssue } from "../test-helpers.js";
 import { draftLandPr, validatePrDraft } from "./pr-draft.js";
 import { landPrCommands } from "./land.js";
+import { runConflictResolver, runIntegrationReview } from "../integration/orchestrator.js";
+import type { IntegrationManifest } from "../types.js";
+import { markerPath } from "../markers.js";
 import { createAgent } from "../agent.js";
 
+const phases: Array<import("../phase.js").PhaseAttempt> = [];
 vi.mock(import("../phase.js"), () => ({
 	runPhase: async (_label: string, build: () => import("../phase.js").PhaseAttempt) => {
 		const attempt = build();
+		phases.push(attempt);
 		return attempt.run({
 			agent: createAgent(
 				attempt.selection.agentBackend,
@@ -31,7 +36,7 @@ test("drafting reuses exact evidence and refuses agent mutations before publicat
 	const head = "a".repeat(40);
 	let dirty = false;
 	let calls = 0;
-	writeIntegrationManifest({
+	const manifest: IntegrationManifest = {
 		name,
 		worktree: `${config.dir}/integrations/${name}/${name}`,
 		branch: `sandcastle/integration/${name}`,
@@ -42,7 +47,8 @@ test("drafting reuses exact evidence and refuses agent mutations before publicat
 		reviewHead: head,
 		createdAt: "now",
 		updatedAt: "now",
-	});
+	};
+	writeIntegrationManifest(manifest);
 	const cache = resolve(
 		stateRoot,
 		config.dir,
@@ -69,9 +75,22 @@ test("drafting reuses exact evidence and refuses agent mutations before publicat
 	};
 	const options = parseArgs(["queue", "land", "--name", name]);
 	try {
+		const { model, effort, agentBackend } = options.steps.integrationReview;
+		const source = { name: "issue-1", branch: "issue-1", order: 1, commit: head };
+		await runConflictResolver(manifest, source, model, effort, agentBackend);
+		await runIntegrationReview(manifest, model, effort, agentBackend);
+		calls = 0;
 		assert.equal(await draftLandPr(options, target), body);
 		assert.equal(await draftLandPr(options, target), body);
 		assert.equal(calls, 1);
+		assert.deepEqual(
+			phases.map(({ scope, sessionScope, marker }) => [scope, sessionScope, marker]),
+			["resolve", "review", "pr"].map((phase) => [
+				`${name}.integration`,
+				`${name}.integration`,
+				markerPath(`${name}.${phase}`),
+			]),
+		);
 		io.run = (async () => {
 			dirty = true;
 			return { ...emptyRun(), branch: `sandcastle/integration/${name}`, output: { body } };

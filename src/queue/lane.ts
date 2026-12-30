@@ -10,7 +10,7 @@ import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync } from "node:fs";
 import { dirname, resolve as pathResolve } from "node:path";
 import { fileURLToPath } from "node:url";
-
+import type { Progress } from "./viewer.js";
 import type { CliOptions } from "../cli.js";
 import type { AgentProfile } from "../config.js";
 import { logsDir } from "../runtime.js";
@@ -39,6 +39,7 @@ export interface LaneSpawnParams {
 	 * it.
 	 */
 	registerKill?: (kill: () => void) => void;
+	report?: (progress: Progress) => void;
 }
 
 /** How one lane ended. */
@@ -167,10 +168,17 @@ export const spawnLane: SpawnLane = (params) =>
 		const fd = openLaneLog(params.logPath);
 		const child = spawn(process.execPath, [entryPoint(), ...laneArgs(params)], {
 			env: { ...process.env, [childEnvKey]: "1" },
-			stdio: ["ignore", fd, fd],
+			stdio: params.report ? ["ignore", fd, fd, "ipc"] : ["ignore", fd, fd],
 			windowsHide: true,
 		});
 
+		if (params.report) {
+			child.on("message", (message: Progress) => {
+				if (typeof message?.stage === "string") {
+					params.report?.(message);
+				}
+			});
+		}
 		params.registerKill?.(() => child.kill());
 
 		const finish = (ok: boolean, error?: string): void => {
@@ -192,14 +200,16 @@ export const spawnLane: SpawnLane = (params) =>
 				return;
 			}
 
-			const tail = logTail(params.logPath);
+			const tail = params.report ? undefined : logTail(params.logPath);
 			const reason =
 				signal !== null ? `killed by ${signal}` : `exited ${String(code ?? "unknown")}`;
 			finish(
 				false,
-				tail === undefined
-					? `${reason}; ${params.logPath} is empty or unreadable.`
-					: `${reason}. Last lines of ${params.logPath}:\n${tail}`,
+				params.report
+					? `${reason} · Log: ${params.logPath}`
+					: tail === undefined
+						? `${reason}; ${params.logPath} is empty or unreadable.`
+						: `${reason}. Last lines of ${params.logPath}:\n${tail}`,
 			);
 		});
 	});

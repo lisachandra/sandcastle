@@ -26,6 +26,7 @@ import {
 import { dirname, resolve as pathResolve, relative } from "node:path";
 
 import { cmdQuote } from "../assets/cmdQuote.mjs";
+import { progress } from "./queue/viewer.js";
 import type { SetupOutput } from "./config.js";
 import { within } from "./containment.js";
 import {
@@ -259,7 +260,7 @@ function replaceDirectoryWithJunction(
 }
 
 /** Link repository-local directories (docs, agent rules, assets) into a sandbox worktree. */
-export function linkSymlinks(worktreePath: string): void {
+export function linkSymlinks(worktreePath: string, quiet = false): void {
 	for (const link of config.symlinks) {
 		const linkPath = pathResolve(worktreePath, link.path);
 		const targetPath = pathResolve(repoRoot, link.target);
@@ -303,7 +304,9 @@ export function linkSymlinks(worktreePath: string): void {
 			}
 
 			symlinkSync(targetPath, linkPath, "junction");
-			console.log(`  ✓ Linked ${link.path} → ${targetPath}`);
+			if (!quiet) {
+				console.log(`  ✓ Linked ${link.path} → ${targetPath}`);
+			}
 		} catch (err) {
 			console.warn(`  ⚠ Could not link ${link.path}: ${String(err)}`);
 		}
@@ -760,11 +763,11 @@ export function setupWorktree(
 	worktreePath: string,
 	{
 		dryRun = false,
-		emit = console.log,
+		emit: announce = console.log,
 		ignoreSetup = false,
 		logKind = "plain",
 		logPath: executionLog,
-		output = "inherit",
+		output: requestedOutput = "inherit",
 		skipSetup = false,
 	}: SetupWorktreeOptions = {},
 ): string | undefined {
@@ -774,6 +777,10 @@ export function setupWorktree(
 	const setupCommand = config.setupCommands.join(" && ");
 	const logPath = executionLog ?? setupLogPath(worktreePath, logKind);
 
+	const report = progress();
+	const quiet = !!report && !dryRun;
+	const output = quiet ? "log" : requestedOutput;
+	const emit = quiet ? () => undefined : announce;
 	if (dryRun) {
 		console.log(
 			JSON.stringify(
@@ -800,6 +807,7 @@ export function setupWorktree(
 		return undefined;
 	}
 
+	report?.({ stage: "Preparing worktree" });
 	emit("\n── Setup ──");
 
 	if (existsSync(envSource)) {
@@ -838,7 +846,13 @@ export function setupWorktree(
 	 * Symlinks are independent of the setup commands: always link them so agent docs/rules
 	 * are available even when setup was skipped or failed and ignored.
 	 */
-	linkSymlinks(worktreePath);
+	linkSymlinks(worktreePath, quiet);
+	if (ignoredSetupError && quiet) {
+		report?.({
+			stage: "Continuing",
+			warning: `Setup failed · ignored · ${displayPath(logPath)}`,
+		});
+	}
 	emit("  ✓ Setup complete.");
 	return ignoredSetupError;
 }
@@ -872,6 +886,14 @@ function runSetupLogged({
 	const fd = openSetupLog(logPath, rotate);
 
 	if (fd === -1) {
+		if (progress()) {
+			const message = `Setup log unavailable: ${displayPath(logPath)}`;
+			if (!ignoreSetup) {
+				progress()?.({ stage: "Setup failed", warning: message });
+				throw new Error(message);
+			}
+			return message;
+		}
 		console.warn(`  ⚠ Could not open a setup log at ${logPath}; setup output is inherited.`);
 		try {
 			io.execSync(setupCommand, { cwd: worktreePath, stdio: "inherit" });
@@ -922,7 +944,19 @@ function runSetupLogged({
 		return undefined;
 	}
 
-	/*
+	if (progress()) {
+		try {
+			appendFileSync(logPath, `\n${String(failure)}\n`);
+		} catch {
+			/* Keep the diagnostic bounded even on a full disk. */
+		}
+		const message = `Setup failed · Log: ${displayPath(logPath)}`;
+		if (!ignoreSetup) {
+			progress()?.({ stage: "Setup failed", warning: message });
+			throw new Error(message);
+		}
+		return message;
+	} /*
 	 * The log is the only place the real output exists now, but the error itself still carries
 	 * useful facts (exit status, signal). Both go into the message: the summary line first, then
 	 * the tail, so a failure reads the same whether or not the log captured anything.

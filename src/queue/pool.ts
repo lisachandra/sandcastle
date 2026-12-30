@@ -18,6 +18,7 @@
  * instead of waiting for the whole pool to drain.
  */
 
+import { formatElapsed, viewer } from "./viewer.js";
 import type { CliOptions } from "../cli.js";
 import type { AgentProfile } from "../config.js";
 import { loadQueueState, type QueueContext } from "./context.js";
@@ -292,9 +293,11 @@ export async function runParallelPool(
 		 * still starting can already reach it.
 		 */
 		let kill: undefined | (() => void);
+		const view = viewer();
 		const params: LaneSpawnParams = {
 			batch,
 			logPath: context.laneLogPath(batch, profile.name),
+			report: view?.start(lane, batch, profile.name),
 			options,
 			profile,
 			registerKill: (stop) => {
@@ -304,8 +307,10 @@ export async function runParallelPool(
 
 		const startedAtLane = Date.now();
 		startedAt ??= startedAtLane;
-		context.output.line(`\n▶ Lane ${String(lane + 1)}: "${batch}" [${profile.name}]`);
-		context.output.line(`  log: ${params.logPath}`);
+		if (!view) {
+			context.output.line(`\n▶ Lane ${String(lane + 1)}: "${batch}" [${profile.name}]`);
+			context.output.line(`  log: ${params.logPath}`);
+		}
 		if (options.jsonOut === true) {
 			context.output.json({
 				batch,
@@ -365,9 +370,7 @@ export async function runParallelPool(
 			 * losing the lease stops the *schedule* without corrupting work in flight.
 			 */
 			if (leaseLost()) {
-				context.output.line(
-					"  ⏹ Another checkout took the dispatch lease; not starting further batches.",
-				);
+				context.output.line("  ⏹ Dispatch lease not confirmed; no further batches.");
 				stopped = true;
 				break;
 			}
@@ -395,7 +398,7 @@ export async function runParallelPool(
 				 */
 				if (running.size > 0 && running.size < parallel && decision.saturated !== true) {
 					const idle = parallel - running.size;
-					context.output.line(`  ⏸ ${String(idle)} lane(s) idle: ${decision.reason}`);
+					reportIdle(context, idle, decision.reason);
 					noteIdle(decision.reason);
 				}
 
@@ -519,6 +522,8 @@ export async function runParallelPool(
 		 * handed out.
 		 */
 		const finished = first;
+		const view = viewer();
+		view?.finish(finished.lane, finished.error === undefined);
 		running.delete(finished.lane);
 		freeSlots.push(finished.lane);
 		freeSlots.sort((left, right) => left - right);
@@ -526,9 +531,11 @@ export async function runParallelPool(
 
 		if (finished.error === undefined) {
 			completed.push(finished);
-			context.output.line(
-				`  ✓ "${finished.batch}" [${finished.profile}] finished in ${formatElapsed(finished.elapsedMs)}.`,
-			);
+			if (!view) {
+				context.output.line(
+					`  ✓ "${finished.batch}" [${finished.profile}] finished in ${formatElapsed(finished.elapsedMs)}.`,
+				);
+			}
 			/*
 			 * Announced here, at the batch's own boundary, rather than by the caller once this function
 			 * returns: the fill above refills the freed slot, so the pool can keep running for hours
@@ -542,9 +549,11 @@ export async function runParallelPool(
 			 * one stuck batch must not strand unrelated work. The failure is reported and counted.
 			 */
 			failures.push(finished);
-			context.output.line(
-				`  ✗ "${finished.batch}" [${finished.profile}] failed after ${formatElapsed(finished.elapsedMs)}.`,
-			);
+			if (!view) {
+				context.output.line(
+					`  ✗ "${finished.batch}" [${finished.profile}] failed after ${formatElapsed(finished.elapsedMs)}.`,
+				);
+			}
 			if (options.jsonOut === true) {
 				context.output.json({
 					batch: finished.batch,
@@ -682,25 +691,19 @@ function reportPool(options: CliOptions, context: QueueContext, pool: PoolResult
 }
 
 /** Human duration, e.g. `2h14m` or `47s`. */
-function formatElapsed(ms: number): string {
-	const totalSeconds = Math.round(ms / 1000);
-	const hours = Math.floor(totalSeconds / 3600);
-	const minutes = Math.floor((totalSeconds % 3600) / 60);
-	const seconds = totalSeconds % 60;
-	if (hours > 0) {
-		return `${String(hours)}h${String(minutes).padStart(2, "0")}m`;
-	}
-
-	if (minutes > 0) {
-		return `${String(minutes)}m${String(seconds).padStart(2, "0")}s`;
-	}
-
-	return `${String(seconds)}s`;
-}
 
 function indent(text: string): string {
 	return text
 		.split(/\r?\n/u)
 		.map((line) => `    ${line}`)
 		.join("\n");
+}
+
+function reportIdle(context: QueueContext, idle: number, reason: string): void {
+	const view = viewer();
+	if (view) {
+		view.idle(reason);
+	} else {
+		context.output.line(`  ⏸ ${String(idle)} lane(s) idle: ${reason}`);
+	}
 }

@@ -41,6 +41,12 @@ const defaultFs: ManifestFs = { existsSync, mkdirSync, readFileSync, writeFileSy
 
 export const integrationBranch = (name: string): string => `sandcastle/integration/${name}`;
 
+/** Resume the composition in both the runner and provider without sharing markers. */
+export function integrationSession(name: string): { scope: string; sessionScope: string } {
+	const scope = `${name}.integration`;
+	return { scope, sessionScope: scope };
+}
+
 /**
  * Integration names are branch names: letters, numbers, `.`, `_`, and `-`, never a leading dot or
  * dash. The queue's batch names are integration names, so both validators read this one pattern.

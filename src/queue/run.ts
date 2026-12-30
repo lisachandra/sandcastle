@@ -18,6 +18,7 @@
  * `--no-resume` forces a clean re-run of every member.
  */
 
+import { QueueView, runChild, viewer } from "./viewer.js";
 import { cancelledExitCode } from "../cancel.js";
 import type { CliOptions } from "../cli.js";
 import { applyBootstrap, proposeBootstrap } from "./bootstrap.js";
@@ -226,7 +227,16 @@ export async function runQueueRun(
 	});
 
 	try {
-		await runQueueCommandImpl(options, context);
+		const work = (): Promise<void> => runQueueCommandImpl(options, context);
+		if (options.dryRun || !context.grouped(options)) {
+			await work();
+		} else if (options.queueOnce || options.jsonOut) {
+			await runChild(work);
+		} else {
+			await new QueueView(context.parallelLimit(options), (line) =>
+				context.output.line(line),
+			).run(work);
+		}
 	} finally {
 		disposeCancelHandlers();
 	}
@@ -429,9 +439,11 @@ async function runQueueParallel(options: CliOptions, context: QueueContext): Pro
 	const drain = async (): Promise<void> => {
 		try {
 			for (let batch = pending.shift(); batch !== undefined; batch = pending.shift()) {
-				const outcome = await context
-					.landBatch(options, batch)
-					.catch((err: unknown): LandOutcome => ({ error: String(err), ok: false }));
+				const land = (): Promise<LandOutcome> =>
+					context
+						.landBatch(options, batch)
+						.catch((err: unknown): LandOutcome => ({ error: String(err), ok: false }));
+				const outcome = await (viewer()?.land(batch, land) ?? land());
 				if (options.jsonOut === true) {
 					context.output.json({
 						handOff: { batch, error: outcome.error, ok: outcome.ok },
@@ -460,6 +472,7 @@ async function runQueueParallel(options: CliOptions, context: QueueContext): Pro
 		}
 
 		handedOff.add(batch);
+		viewer()?.queued(batch);
 		pending.push(batch);
 		draining ??= drain();
 	};
@@ -656,9 +669,7 @@ async function runQueueLoop(
 		 * overlap the lease exists to prevent.
 		 */
 		if (leaseLost()) {
-			context.output.line(
-				"  ⏹ Another checkout took the dispatch lease; not starting another batch.",
-			);
+			context.output.line("  ⏹ Dispatch lease not confirmed; no further batches.");
 			return { failures, nothingToRun: false };
 		}
 
@@ -801,6 +812,7 @@ async function runQueueLoop(
 		 */
 		let processed: ReadonlyArray<string>;
 		try {
+			viewer()?.start(0, decision.name, "Dispatching");
 			processed = await context.dispatch(
 				options,
 				decision.name,
@@ -808,7 +820,9 @@ async function runQueueLoop(
 				resume,
 				maxIssues - dispatched,
 			);
+			viewer()?.finish(0, true);
 		} catch (err) {
+			viewer()?.finish(0, false);
 			/*
 			 * A cancelled dispatch reports cancellation, not a failure.
 			 *
@@ -838,7 +852,9 @@ async function runQueueLoop(
 		dispatched += processed.length;
 		const landRequested = options.land === true;
 		const outcome: LandOutcome = landRequested
-			? await context.landBatch(options, decision.name)
+			? await (viewer()?.land(decision.name, () =>
+					context.landBatch(options, decision.name),
+				) ?? context.landBatch(options, decision.name))
 			: { ok: true };
 		if (landRequested && options.jsonOut) {
 			context.output.json({

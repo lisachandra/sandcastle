@@ -1,3 +1,4 @@
+import { QueueView } from "./queue/viewer.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
@@ -260,6 +261,49 @@ describe("prepareIssueWorktree", () => {
 	});
 
 	describe("setup output to a log file", () => {
+		test("grouped setup keeps the command and failure details out of the terminal", async () => {
+			const worktree = makeDir("grouped-setup");
+			config.setupCommands = ["private-command"];
+			config.symlinks = [];
+			const file = trackLog(worktree);
+			const lines: Array<string> = [];
+			io.execSync = ((_: string, options: { stdio: Array<unknown> }) => {
+				assert.equal(typeof options.stdio[1], "number");
+				throw new Error("private-diagnostic");
+			}) as unknown as typeof io.execSync;
+			const view = new QueueView(
+				1,
+				(line) => {
+					lines.push(line);
+				},
+				false,
+			);
+			await view.run(async () => {
+				view.start(0, "test", "codex");
+				const setup = (ignoreSetup: boolean) =>
+					setupWorktree(worktree, {
+						ignoreSetup,
+						emit: (line) => {
+							lines.push(line);
+						},
+						output: "inherit",
+						logPath: file,
+					});
+				setup(true);
+				assert.throws(
+					() => setup(false),
+					(error: Error) =>
+						error.message.includes("Setup failed") &&
+						!error.message.includes("private"),
+				);
+			});
+			assert.match(lines.join(" "), /Setup failed · ignored/u);
+			assert.doesNotMatch(lines.join(" "), /private|Setup complete/u);
+			const log = readFileSync(file, "utf8");
+			assert.match(log, /private-command/u);
+			assert.match(log, /private-diagnostic/u);
+		});
+
 		test("log mode redirects stdout/stderr to a file and reports the path", () => {
 			const worktree = makeDir("log-mode");
 			config.setupCommands = ["setup-cmd"];

@@ -1,3 +1,4 @@
+import { viewer } from "./viewer.js";
 /*
  * Cross-machine dispatch lease: one dispatcher per repository, not just per checkout.
  *
@@ -375,45 +376,79 @@ export function acquireDispatchLease(options: LeaseOptions = {}): LeaseHandle {
 	let released = false;
 	let lost = false;
 
-	const heartbeat = setInterval(() => {
-		/*
-		 * Renewing is a fresh CAS against our own sha. Failing it means someone else now holds the
-		 * ref — an expired-and-taken-over lease, or a manual force push — so this run's claim is no
-		 * longer exclusive and it must stop rather than keep dispatching under a lease it lost.
-		 */
-		const renewed: LeasePayload = { ...payload, at: now() };
-		const next = createLeaseCommit(run, renewed);
-		if (!next.ok) {
-			console.error(
-				`  ⚠ Could not renew the dispatch lease (${next.error ?? "unknown error"}); continuing, but the lease may expire.`,
-			);
+	let confirmedAt = stamp;
+	let pending: { at: number; sha: string } | undefined;
+	const stop = (reason: string): void => {
+		if (lost) {
 			return;
 		}
-
-		const pushed = pushLease(run, next.output.trim(), sha);
-		if (pushed.ok) {
-			sha = next.output.trim();
-			return;
-		}
-
-		if (!isLeaseRejection(pushed)) {
-			console.error(
-				`  ⚠ Could not renew the dispatch lease (${pushed.error ?? "unknown error"}); continuing, but the lease may expire.`,
-			);
-			return;
-		}
-
 		lost = true;
 		clearInterval(heartbeat);
-		console.error(
-			"  ✗ Lost the dispatch lease to another checkout; stopping at the next batch boundary so two dispatchers cannot overlap.",
-		);
+		const view = viewer();
+		if (view) {
+			view.stop(reason);
+		} else {
+			console.error(`  ✗ ${reason}; stopping at the next batch boundary.`);
+		}
+	};
+	const expired = (): boolean => {
+		if (now() - confirmedAt >= ttlMs) {
+			stop("Dispatch lease expired without confirmation");
+		}
+		return lost;
+	};
+	// A transport failure can arrive after origin accepted the conditional push. Never
+	// adopt a foreign ref, even if its payload names the same process or machine.
+	const reconcile = (): boolean => {
+		if (!pending) {
+			return true;
+		}
+		const remote = attempt(run, ["ls-remote", "origin", leaseRef]);
+		if (!remote.ok) {
+			console.error("  ⚠ Dispatch lease renewal unconfirmed; will check again.");
+			return false;
+		}
+		const [current] = remote.output.trim().split(/\s+/u);
+		if (current === pending.sha) {
+			({ sha } = pending);
+			confirmedAt = pending.at;
+			console.error("  ✓ Dispatch lease renewal confirmed on origin.");
+		} else if (current !== sha) {
+			stop(current ? "Dispatch lease changed on origin" : "Dispatch lease removed on origin");
+			return false;
+		} else {
+			console.error("  ⚠ Dispatch lease not renewed; previous lease still held.");
+		}
+		pending = undefined;
+		return true;
+	};
+	const heartbeat = setInterval(() => {
+		if (expired() || !reconcile() || expired()) {
+			return;
+		}
+		const at = now();
+		const next = createLeaseCommit(run, { ...payload, at });
+		if (!next.ok) {
+			console.error("  ⚠ Could not create the next dispatch lease; will retry.");
+			return;
+		}
+		const candidate = next.output.trim();
+		const pushed = pushLease(run, candidate, sha);
+		if (pushed.ok) {
+			sha = candidate;
+			confirmedAt = at;
+			return;
+		}
+		pending = { sha: candidate, at };
+		if (!reconcile() && !lost && isLeaseRejection(pushed)) {
+			stop("Dispatch lease rejected; ownership could not be verified");
+		}
 	}, renewMs);
 	heartbeat.unref();
 
 	return {
 		kind: "lease",
-		lost: () => lost,
+		lost: expired,
 		release: () => {
 			if (released) {
 				return;

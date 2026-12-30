@@ -11,6 +11,7 @@ import { git, resolveCommit } from "../git.js";
 import {
 	integrationBasePath,
 	integrationLogPath,
+	integrationSession,
 	readIntegrationManifest,
 } from "../integration/manifest.js";
 import { markerPath } from "../markers.js";
@@ -114,7 +115,7 @@ export async function draftLandPr(options: CliOptions, target: LandTarget): Prom
 			SKILL: skill,
 		},
 		completionContext: { before: "the validated PR draft JSON is supplied" },
-		scope: `${target.name}.pr`,
+		...integrationSession(target.name),
 		selection: options.steps.integrationReview,
 		run: async (attempt) => {
 			const result = await io.run({

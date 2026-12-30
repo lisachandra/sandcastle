@@ -237,6 +237,7 @@ export function queueContextStub(
 			fake.persisted.push({ manifest: next, summary });
 			active = next;
 		},
+		grouped: (submitted) => submitted.grouped ?? false,
 		parallelLimit: (submitted) => submitted.queueParallel ?? 1,
 		pool: (submitted) => {
 			fake.pools.push(submitted);
