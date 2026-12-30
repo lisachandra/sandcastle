@@ -1,5 +1,33 @@
 # @lisachandra/sandcastle
 
+## 3.0.1
+
+### Patch Changes
+
+- [#15](https://github.com/lisachandra/sandcastle/pull/15) [`2676a46`](https://github.com/lisachandra/sandcastle/commit/2676a468ce12aeed7f615ae6b83c9d5c649d169e) Thanks [@lisachandra](https://github.com/lisachandra)! - bound grouped reconciliation to three attempts and surface the last diagnostic on exhaustion
+
+- [`0c9ce8e`](https://github.com/lisachandra/sandcastle/commit/0c9ce8e39530e4d834d67efde48af1811937ef2c) Thanks [@lisachandra](https://github.com/lisachandra)! - Show grouped queue progress by lane, separate integration handoffs, and keep setup commands and diagnostics in logs. Verify ambiguous dispatch lease renewals against the exact remote commit before reporting a loss.
+
+- [#15](https://github.com/lisachandra/sandcastle/pull/15) [`6d57545`](https://github.com/lisachandra/sandcastle/commit/6d5754580f8a42a07181cfb0241a7251e638b90e) Thanks [@lisachandra](https://github.com/lisachandra)! - resolve issue plans and test state paths against the shared state root so phase evaluation and tests work from linked worktrees
+
+- [`bb4d19c`](https://github.com/lisachandra/sandcastle/commit/bb4d19c3d9ec279523ac235645448ff24dc330e6) Thanks [@lisachandra](https://github.com/lisachandra)! - accept a capitalised door value in a drafted pull request's merge danger section
+
+- [#15](https://github.com/lisachandra/sandcastle/pull/15) [`485547f`](https://github.com/lisachandra/sandcastle/commit/485547f948e29017924fa733893dbe9d531eafe9) Thanks [@lisachandra](https://github.com/lisachandra)! - share cmd.exe argument quoting across Windows shell call sites and refuse `queue graph --write` targets outside the repository
+
+- [#15](https://github.com/lisachandra/sandcastle/pull/15) [`8aa2f8f`](https://github.com/lisachandra/sandcastle/commit/8aa2f8f0d55b32c8ee04c348360071a78c317696) Thanks [@lisachandra](https://github.com/lisachandra)! - route every queue subcommand through `QueueContext` as the single collaborator seam, removing the `QueueRunDeps` and `LandDeps` dependency bags and moving locks, leases, cancellation, lane spawning, and output behind context methods
+
+- [#15](https://github.com/lisachandra/sandcastle/pull/15) [`d63c26b`](https://github.com/lisachandra/sandcastle/commit/d63c26b4a66a659607cecad87920d489a7671008) Thanks [@lisachandra](https://github.com/lisachandra)! - strip terminal control characters from queue views, graph payloads, renderings, and land PR bodies
+
+- [#15](https://github.com/lisachandra/sandcastle/pull/15) [`4e34be8`](https://github.com/lisachandra/sandcastle/commit/4e34be876f1585fd9a701b1d7d1e469ec80a6fe2) Thanks [@lisachandra](https://github.com/lisachandra)! - validate the queue manifest before writing it, slug bootstrap-derived batch names into valid integration names, and reject invalid batch names at the queue CLI
+
+- [#15](https://github.com/lisachandra/sandcastle/pull/15) [`4414814`](https://github.com/lisachandra/sandcastle/commit/44148142ed210d11f13afd6e47775a49ef8a1743) Thanks [@lisachandra](https://github.com/lisachandra)! - derive queue state and drift through one `loadQueueState` path across queue commands, clean, land, run, and serve
+
+- [`19fe8cd`](https://github.com/lisachandra/sandcastle/commit/19fe8cd19bb3caf5153d26f0f41269b5d7156e2d) Thanks [@lisachandra](https://github.com/lisachandra)! - upload a reviewed group's Git LFS objects before its backup push, which skips the hook that normally uploads them
+
+- [`0c9ce8e`](https://github.com/lisachandra/sandcastle/commit/0c9ce8e39530e4d834d67efde48af1811937ef2c) Thanks [@lisachandra](https://github.com/lisachandra)! - Resume one conversation across conflict resolution, integration review, and PR drafting on compatible backends.
+
+- [#15](https://github.com/lisachandra/sandcastle/pull/15) [`a4b85f9`](https://github.com/lisachandra/sandcastle/commit/a4b85f9c1087cdcc9cfa3eaec8c571524604f7db) Thanks [@lisachandra](https://github.com/lisachandra)! - consolidate the six thin upstream provider adapters into one exhaustive dispatch and effort table
+
 ## 3.0.0
 
 ### Major Changes
@@ -83,7 +111,7 @@
   parked entries it must drop, with their recorded reasons.
 
   Removed from the CLI: `queue add --gated`, `--human`, `--reason`, and `--joins`; `queue list
-  --include-human`; `queue run --strict-gates` and `--promote-gates`; and the whole `queue promote`
+--include-human`; `queue run --strict-gates` and `--promote-gates`; and the whole `queue promote`
   subcommand. `queue add` now requires `--sequence`. `queue check` exits 0 or 1 only — exit 2 existed
   solely to distinguish a promotable gate, and nothing is promotable now.
 
@@ -108,7 +136,7 @@
   the branch stayed local.
 
   - `queue clean --push-and-delete` pushes each selected issue branch to `origin` (`git push -u
-    origin <branch>`) and only then removes its worktree, so a failed push leaves the worktree in
+origin <branch>`) and only then removes its worktree, so a failed push leaves the worktree in
     place. The local branch survives unless `--drop-branch` is also given.
   - Issue worktrees only, deliberately. An integration branch is pushed by `queue land --create-pr`,
     and a landing is already the hand-off, so the flag is refused alongside `--integration-worktrees`
@@ -121,7 +149,7 @@
   `queue run` against the same repository could both reserve the same batch, and `SKILL.md` said so
   outright ("Cross-machine runs are not guarded"). `queue run` now holds a lease ref on `origin` —
   `refs/sandcastle/dispatch-lease`, a root commit whose message is the holder's `{ at, host, pid,
-  branch }` — for as long as it dispatches, including the serial landing.
+branch }` — for as long as it dispatches, including the serial landing.
 
   - Acquisition is a compare-and-swap: `git push --force-with-lease` against the sha the checkout last
     read, so exactly one machine wins and the loser is refused by name, host, age, and expiry instead
@@ -381,7 +409,7 @@
   each member's branch is the next member's base.
 
   - `agents.catalog` in `sandcastle.config.ts` lists selectable `{ name, backend, model, effort?,
-    steps? }` profiles. Lane `k` runs `catalog[k % length]`, so assignment is deterministic and
+steps? }` profiles. Lane `k` runs `catalog[k % length]`, so assignment is deterministic and
     reproducible; a serial `queue run` uses `catalog[0]`, so both paths start from the same model.
     A catalog is validated at load time: duplicate names and a `backend` outside `agents.enabled` are
     refused with the profile named.
@@ -838,7 +866,7 @@
 
   `git worktree remove` walks directory junctions instead of unlinking them, so removing a worktree
   emptied the **target** of every linked dir and then failed with `failed to delete '…': Directory not
-  empty`. In the wild that destroyed the primary checkout's `.sandcastle/plans` when an integration
+empty`. In the wild that destroyed the primary checkout's `.sandcastle/plans` when an integration
   worktree was reset: the plans were gitignored, so there was no git copy to restore from.
 
   - New `removeWorktree` is the only removal path: `resetIntegration`, `cleanupIntegration`, and both
@@ -949,7 +977,7 @@
   and its reason together instead of writing through a mutable `reasons` argument. Deprecating rather
   than dropping them keeps this a patch: the refactor's goal was one implementation of each rule, not a
   narrower public surface, and removing an export that reached consumers through `export * from
-  "./evaluate.js"` would be a breaking change that the refactor does not otherwise need.
+"./evaluate.js"` would be a breaking change that the refactor does not otherwise need.
 
 - [`c5d28ea`](https://github.com/lisachandra/sandcastle/commit/c5d28ea3d16c7770bda8b17290d64e9662bf4d2f) Thanks [@lisachandra](https://github.com/lisachandra)! - Resolve the runner's state paths against the primary checkout
 
@@ -957,7 +985,7 @@
   derived from `process.cwd()`, while only the queue manifest redirected to the primary checkout. An
   agent whose cwd was a worktree therefore minted state inside that worktree. In the incident that
   surfaced this, a designer ran `mkdir -p .sandcastle/markers && touch
-  .sandcastle/markers/341.design.completed` with cwd set to the worktree, and the runner then failed
+.sandcastle/markers/341.design.completed` with cwd set to the worktree, and the runner then failed
   with `completion marker not found at <primary checkout>/.sandcastle/markers/341.design.completed`: the
   worktree had the marker, the runner looked in the checkout that owned the run.
 
@@ -1332,7 +1360,7 @@
   that thought in an unbroken reasoning stream (glm-5.3-flash at max effort
   thinks > 10 minutes) therefore emitted no stdout for the whole stretch, and
   upstream killed the phase with `AgentIdleTimeoutError: Agent idle for 600
-  seconds` mid-thought. This is the design-phase failure seen on
+seconds` mid-thought. This is the design-phase failure seen on
   rocket-powered-blox-cars [#174](https://github.com/lisachandra/sandcastle/issues/174): 32 minutes of healthy thinking, zero
   `keep-alive` lines, one 600s idle kill.
 
@@ -1555,7 +1583,7 @@
   and both together intersect. The command goes through the normal locked manifest write, prints
   each rule it retired, and exits non-zero naming the rule when nothing matches — it never
   silently no-ops. `--delete` is now accepted for `queue rule` (it stays reserved to `queue
-  sequence` otherwise), and the required-args gate only demands `--issues`/`--reason` when not
+sequence` otherwise), and the required-args gate only demands `--issues`/`--reason` when not
   deleting.
 
   The sorted issue set remains the add key, so narrowing a rule is retire-then-redeclare rather
@@ -1631,7 +1659,7 @@
   in the `<scope>-work` shape an integration name needs.
 
   This is a breaking change for any existing `sandcastle.queue.json`: run `sandcastle queue migrate
-  --apply` (adding `--assign` for batches v1 left unnamed) before the next `queue list`.
+--apply` (adding `--assign` for batches v1 left unnamed) before the next `queue list`.
 
 ### Minor Changes
 
